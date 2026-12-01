@@ -1,128 +1,58 @@
 <!doctype html>
 <html lang="fa" dir="rtl">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b1220">
-  <title>NEXUS | سامانه مدیریت رخدادها</title>
-  <style>
-    :root{--bg:#0b1220;--panel:#111c2e;--panel2:#16243a;--line:#26364d;--txt:#edf3fb;--muted:#9aabc1;--accent:#38bdf8;--green:#34d399;--red:#fb7185}
-    *{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0%,#142b46 0,transparent 32%),var(--bg);color:var(--txt);font-family:Tahoma,Arial,sans-serif}
-    button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:12px;padding:12px 16px;background:var(--accent);color:#062033;font-weight:700}
-    .wrap{max-width:1180px;margin:auto;padding:20px}.top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
-    .brand{display:flex;align-items:center;gap:12px}.logo{width:44px;height:44px;border-radius:14px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:grid;place-items:center;color:#071321;font-weight:900;font-size:20px}
-    h1{font-size:21px;margin:0}small,.muted{color:var(--muted)}.layout{display:grid;grid-template-columns:220px 1fr;gap:18px}
-    aside,.panel,.stat,.login{background:rgba(17,28,46,.94);border:1px solid var(--line);border-radius:18px}
-    aside{padding:14px;height:max-content}.nav{display:grid;gap:8px}.nav button{background:transparent;color:var(--muted);text-align:right;font-weight:500}.nav button.active,.nav button:hover{background:var(--panel2);color:var(--txt)}
-    main{min-width:0}.welcome{margin:4px 0 18px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.stat{padding:16px}.stat b{display:block;font-size:26px;margin-top:12px}.panel{padding:18px;margin-top:14px}
-    .panel h2{font-size:17px;margin:0 0 14px}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.field{display:grid;gap:7px;margin:12px 0}.field input,.field textarea,.field select{width:100%;padding:12px;border-radius:11px;border:1px solid var(--line);background:#0b1627;color:var(--txt);outline:none}
-    .login{max-width:440px;margin:8vh auto;padding:26px}.login h2{margin:0 0 8px}.login button{width:100%;margin-top:8px}.hidden{display:none!important}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:5px 10px;color:var(--muted);font-size:12px}
-    .tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:520px}th,td{text-align:right;padding:12px;border-bottom:1px solid var(--line);font-size:13px}th{color:var(--muted)}
-    .notice{padding:12px;border-radius:12px;background:#102b3c;color:#bfeaff;font-size:13px;line-height:1.9}.error{color:#fecdd3;background:#3a1824;padding:10px;border-radius:10px;margin-top:10px}
-    .secondary{background:var(--panel2);color:var(--txt);border:1px solid var(--line)}.danger{background:#4b1d2b;color:#fecdd3}.section{display:none}.section.active{display:block}
-    @media(max-width:760px){.wrap{padding:14px}.layout{grid-template-columns:1fr}aside{padding:8px}.nav{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:repeat(2,1fr)}.top{align-items:flex-start}.top .row{justify-content:flex-end}}
-  </style>
-</head>
-<body>
-  <div class="wrap">
-    <section id="loginView" class="login">
-      <div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>سامانه مدیریت رخدادها و شواهد</small></div></div>
-      <hr style="border:0;border-top:1px solid var(--line);margin:22px 0">
-      <h2>ورود به سامانه</h2><p class="muted">با حساب فنی ساخته‌شده در Supabase وارد شوید.</p>
-      <form id="loginForm">
-        <div class="field"><label for="email">ایمیل حساب فنی</label><input id="email" type="email" autocomplete="username" required placeholder="ایمیل ثبت‌شده در Supabase"></div>
-        <div class="field"><label for="password">رمز عبور</label><input id="password" type="password" autocomplete="current-password" required placeholder="رمز حساب"></div>
-        <button type="submit" id="loginBtn">ورود امن</button>
-        <div id="loginError" class="error hidden"></div>
-      </form>
-      <p class="notice">این نسخه فقط از حساب‌های مجاز و داده‌های عمومی/مجاز استفاده می‌کند. کلید مدیریتی یا service_role در مرورگر قرار نگرفته است.</p>
-    </section>
-
-    <section id="appView" class="hidden">
-      <header class="top">
-        <div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>مرکز مدیریت و پایش رخدادها</small></div></div>
-        <div class="row"><span id="userLabel" class="pill"></span><button class="secondary" id="logoutBtn">خروج</button></div>
-      </header>
-      <div class="layout">
-        <aside><div class="nav">
-          <button class="active" data-page="overview">نمای کلی</button>
-          <button data-page="incidents">رخدادها</button>
-          <button data-page="sources">منابع</button>
-          <button data-page="reports">گزارش‌ها</button>
-        </div></aside>
-        <main>
-          <section id="overview" class="section active">
-            <div class="welcome"><h2>داشبورد عملیاتی</h2><p class="muted">خلاصه وضعیت فضای کاری NEXUS</p></div>
-            <div class="grid">
-              <div class="stat"><small>کل رخدادها</small><b id="incidentCount">—</b></div>
-              <div class="stat"><small>منابع ثبت‌شده</small><b id="sourceCount">—</b></div>
-              <div class="stat"><small>هشدارها</small><b id="alertCount">—</b></div>
-              <div class="stat"><small>گزارش‌ها</small><b id="reportCount">—</b></div>
-            </div>
-            <div class="panel"><h2>وضعیت اتصال</h2><p id="connectionStatus" class="muted">در حال بررسی…</p><p class="notice">در این نسخه، ثبت و بررسی رخدادهای مشخص و مستند در اولویت است. هر تحلیل باید منبع، زمان، سطح اطمینان و بازبینی انسانی داشته باشد.</p></div>
-          </section>
-          <section id="incidents" class="section">
-            <div class="row" style="justify-content:space-between"><div><h2>مدیریت رخدادها</h2><small class="muted">ثبت و پیگیری رخدادهای مستند</small></div><button id="newIncidentBtn">ثبت رخداد جدید</button></div>
-            <div id="incidentFormPanel" class="panel hidden"><h2>رخداد جدید</h2><form id="incidentForm">
-              <div class="field"><label>عنوان</label><input id="incidentTitle" required maxlength="160"></div>
-              <div class="field"><label>شرح مختصر</label><textarea id="incidentDescription" rows="3"></textarea></div>
-              <div class="field"><label>شدت</label><select id="incidentSeverity"><option value="low">کم</option><option value="medium" selected>متوسط</option><option value="high">زیاد</option><option value="critical">بحرانی</option></select></div>
-              <div class="row"><button type="submit">ذخیره رخداد</button><button type="button" class="secondary" id="cancelIncident">انصراف</button></div>
-              <div id="incidentError" class="error hidden"></div>
-            </form></div>
-            <div class="panel tablewrap"><table><thead><tr><th>عنوان</th><th>شدت</th><th>وضعیت</th><th>تاریخ</th></tr></thead><tbody id="incidentRows"><tr><td colspan="4" class="muted">در حال دریافت…</td></tr></tbody></table></div>
-          </section>
-          <section id="sources" class="section"><h2>منابع اطلاعاتی</h2><div class="panel"><p class="muted">در نسخه بعد، ثبت منابع مجاز، نشانی، نوع منبع و زمان آخرین بررسی اضافه می‌شود.</p><span class="pill">اتصال API هنوز فعال نشده است</span></div></section>
-          <section id="reports" class="section"><h2>گزارش‌ها</h2><div class="panel"><p class="muted">بخش گزارش‌گیری در مرحله بعد تکمیل می‌شود.</p></div></section>
-        </main>
-      </div>
-    </section>
-  </div>
-  <script type="module">
-    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-    const SUPABASE_URL = 'https://gjqcyspwsbwykbdujhmd.supabase.co';
-    const SUPABASE_KEY = 'sb_publishable_PmmX1QVuErbHdPzUURhUXA_zyxBJzDC';
-    const WORKSPACE_ID = '75529dae-98b8-4333-a6e2-ff6fb5bae20e';
-    const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
-    const $ = id => document.getElementById(id);
-    const loginView=$('loginView'), appView=$('appView');
-    function showError(id,msg){$(id).textContent=msg;$(id).classList.remove('hidden')}
-    function clearError(id){$(id).textContent='';$(id).classList.add('hidden')}
-    function showApp(user){loginView.classList.add('hidden');appView.classList.remove('hidden');$('userLabel').textContent=user.email||'کاربر واردشده';}
-    function showLogin(){appView.classList.add('hidden');loginView.classList.remove('hidden')}
-    async function countRows(table){const {count,error}=await supabase.from(table).select('*',{count:'exact',head:true}).eq('workspace_id',WORKSPACE_ID);if(error)throw error;return count??0}
-    async function loadDashboard(){
-      try{
-        const [i,s,a,r]=await Promise.all([countRows('incidents'),countRows('sources'),countRows('alerts'),countRows('reports')]);
-        $('incidentCount').textContent=i;$('sourceCount').textContent=s;$('alertCount').textContent=a;$('reportCount').textContent=r;
-        $('connectionStatus').textContent='اتصال به پایگاه داده برقرار است؛ فضای کاری NEXUS شناسایی شد.';
-        const {data,error}=await supabase.from('incidents').select('id,title,severity,status,created_at').eq('workspace_id',WORKSPACE_ID).order('created_at',{ascending:false}).limit(30);
-        if(error)throw error;
-        $('incidentRows').innerHTML=data.length?data.map(x=>`<tr><td>${escapeHtml(x.title||'بدون عنوان')}</td><td>${severityFa(x.severity)}</td><td>${escapeHtml(x.status||'ثبت‌شده')}</td><td>${new Date(x.created_at).toLocaleDateString('fa-IR')}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز رخدادی ثبت نشده است.</td></tr>';
-      }catch(e){$('connectionStatus').textContent='خطا در دریافت داده‌ها: '+(e.message||'خطای نامشخص');}
-    }
-    function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
-    function severityFa(s){return ({low:'کم',medium:'متوسط',high:'زیاد',critical:'بحرانی'})[s]||escapeHtml(s||'—')}
-    $('loginForm').addEventListener('submit',async e=>{e.preventDefault();clearError('loginError');$('loginBtn').disabled=true;$('loginBtn').textContent='در حال ورود…';
-      const {data,error}=await supabase.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});
-      $('loginBtn').disabled=false;$('loginBtn').textContent='ورود امن';
-      if(error){showError('loginError','ورود انجام نشد: '+error.message);return;}
-      showApp(data.user);await loadDashboard();
-    });
-    $('logoutBtn').addEventListener('click',async()=>{await supabase.auth.signOut();showLogin()});
-    document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.section').forEach(x=>x.classList.toggle('active',x.id===b.dataset.page));}));
-    $('newIncidentBtn').addEventListener('click',()=>$('incidentFormPanel').classList.remove('hidden'));
-    $('cancelIncident').addEventListener('click',()=>$('incidentFormPanel').classList.add('hidden'));
-    $('incidentForm').addEventListener('submit',async e=>{e.preventDefault();clearError('incidentError');
-      const {data:{user}}=await supabase.auth.getUser();
-      const payload={workspace_id:WORKSPACE_ID,title:$('incidentTitle').value.trim(),description:$('incidentDescription').value.trim(),severity:$('incidentSeverity').value,status:'open'};
-      const {error}=await supabase.from('incidents').insert(payload);
-      if(error){showError('incidentError','ذخیره نشد: '+error.message);return;}
-      $('incidentForm').reset();$('incidentFormPanel').classList.add('hidden');await loadDashboard();
-    });
-    const {data:{session}}=await supabase.auth.getSession();
-    if(session){showApp(session.user);await loadDashboard()}else{showLogin()}
-    supabase.auth.onAuthStateChange((_event,session)=>{if(!session)showLogin()});
-  </script>
-</body>
-</html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1220"><title>NEXUS | مرکز تحلیل OSINT</title>
+<style>
+:root{--bg:#0b1220;--p:#111c2e;--p2:#16243a;--line:#26364d;--t:#edf3fb;--m:#9aabc1;--a:#38bdf8;--g:#34d399;--r:#fb7185}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(circle at 85% 0%,#142b46 0,transparent 32%),var(--bg);color:var(--t);font-family:Tahoma,Arial,sans-serif}button,input,textarea,select{font:inherit}button{cursor:pointer;border:0;border-radius:11px;padding:11px 15px;background:var(--a);color:#062033;font-weight:700}.wrap{max-width:1200px;margin:auto;padding:18px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}.brand{display:flex;align-items:center;gap:10px}.logo{width:42px;height:42px;border-radius:13px;background:linear-gradient(135deg,#38bdf8,#6366f1);display:grid;place-items:center;color:#071321;font-weight:900;font-size:20px}h1{font-size:21px;margin:0}h2{font-size:17px;margin:0 0 13px}small,.muted{color:var(--m)}.layout{display:grid;grid-template-columns:205px 1fr;gap:16px}aside,.panel,.stat,.login{background:rgba(17,28,46,.95);border:1px solid var(--line);border-radius:17px}aside{padding:12px;height:max-content}.nav{display:grid;gap:7px}.nav button{background:transparent;color:var(--m);text-align:right;font-weight:500}.nav button.active,.nav button:hover{background:var(--p2);color:var(--t)}main{min-width:0}.panel{padding:17px;margin-top:13px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{padding:14px}.stat b{display:block;font-size:25px;margin-top:9px}.row{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.field{display:grid;gap:7px;margin:10px 0}.field input,.field textarea,.field select{width:100%;padding:11px;border-radius:10px;border:1px solid var(--line);background:#0b1627;color:var(--t)}.login{max-width:440px;margin:8vh auto;padding:24px}.login button{width:100%;margin-top:8px}.hidden{display:none!important}.pill{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:5px 9px;color:var(--m);font-size:12px}.tablewrap{overflow:auto}table{width:100%;border-collapse:collapse;min-width:550px}th,td{text-align:right;padding:10px;border-bottom:1px solid var(--line);font-size:13px;vertical-align:top}th{color:var(--m)}.notice{padding:11px;border-radius:11px;background:#102b3c;color:#bfeaff;font-size:13px;line-height:1.9}.error{color:#fecdd3;background:#3a1824;padding:10px;border-radius:10px;margin-top:10px}.secondary{background:var(--p2);color:var(--t);border:1px solid var(--line)}.section{display:none}.section.active{display:block}.login hr{border:0;border-top:1px solid var(--line);margin:20px 0}
+@media(max-width:760px){.wrap{padding:12px}.layout{grid-template-columns:1fr}.nav{grid-template-columns:repeat(2,1fr)}.grid{grid-template-columns:repeat(2,1fr)}.top{align-items:flex-start}}
+</style></head>
+<body><div class="wrap">
+<section id="loginView" class="login"><div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>مرکز مدیریت و تحلیل اطلاعات متن‌باز</small></div></div><hr><h2>ورود به سامانه</h2><p class="muted">با حساب مجاز Supabase وارد شوید.</p><form id="loginForm"><div class="field"><label>ایمیل حساب فنی</label><input id="email" type="email" required autocomplete="username"></div><div class="field"><label>رمز عبور</label><input id="password" type="password" required autocomplete="current-password"></div><button id="loginBtn">ورود امن</button><div id="loginError" class="error hidden"></div></form><p class="notice">از داده‌های عمومی و مجاز استفاده کنید. کلید مدیریتی در مرورگر قرار ندارد.</p></section>
+<section id="appView" class="hidden"><header class="top"><div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>مرکز مدیریت و تحلیل اطلاعات متن‌باز</small></div></div><div class="row"><span id="userLabel" class="pill"></span><button class="secondary" id="logoutBtn">خروج</button></div></header>
+<div class="layout"><aside><div class="nav">
+<button class="active" data-page="overview">نمای کلی</button><button data-page="osint">میز کار OSINT</button><button data-page="incidents">رخدادها</button><button data-page="sources">منابع</button><button data-page="reports">گزارش‌ها</button></div></aside><main>
+<section id="overview" class="section active"><h2>داشبورد عملیاتی</h2><p class="muted">خلاصه فضای کاری NEXUS</p><div class="grid"><div class="stat"><small>رخدادها</small><b id="incidentCount">—</b></div><div class="stat"><small>منابع</small><b id="sourceCount">—</b></div><div class="stat"><small>هشدارها</small><b id="alertCount">—</b></div><div class="stat"><small>اقلام OSINT</small><b id="osintCount">—</b></div></div><div class="panel"><h2>وضعیت اتصال</h2><p id="connectionStatus" class="muted">در حال بررسی…</p><p class="notice">نتیجه‌های تحلیلی باید همراه با منبع و زمان ثبت شوند و پیش از هر تصمیمی بازبینی انسانی شوند.</p></div></section>
+<section id="osint" class="section"><div class="row" style="justify-content:space-between"><div><h2>میز کار OSINT</h2><small class="muted">ثبت و مقایسه محتوای عمومی و مجاز</small></div><span class="pill">نسخه اولیه</span></div>
+<div class="panel"><h2>ثبت محتوای عمومی</h2><form id="osintForm">
+<div class="row"><div class="field" style="flex:1;min-width:145px"><label>پلتفرم</label><select id="platform"><option value="instagram">اینستاگرام</option><option value="telegram">تلگرام</option><option value="web">وب</option><option value="manual">ورود دستی</option></select></div><div class="field" style="flex:2;min-width:190px"><label>لینک عمومی محتوا</label><input id="sourceUrl" type="url" placeholder="https://..."></div></div>
+<div class="field"><label>متن یا شرح محتوای عمومی</label><textarea id="contentText" rows="4" maxlength="12000" placeholder="متن قابل مشاهده عمومی را وارد کنید…"></textarea></div>
+<div class="row"><div class="field" style="flex:1;min-width:145px"><label>تاریخ انتشار (اختیاری)</label><input id="publishedAt" type="datetime-local"></div><div class="field" style="flex:1;min-width:145px"><label>برچسب‌ها (با ویرگول)</label><input id="tags" placeholder="مثلاً خبر، ادعا، تکذیب"></div></div>
+<div class="field"><label>یادداشت بررسی</label><textarea id="notes" rows="2" placeholder="زمینه، محدودیت یا توضیح بررسی…"></textarea></div>
+<div class="row"><button id="saveOsint">ذخیره در مخزن OSINT</button><button type="button" class="secondary" id="refreshOsint">بازخوانی داده‌ها</button></div><div id="osintError" class="error hidden"></div></form></div>
+<div class="panel"><div class="row" style="justify-content:space-between"><h2>موارد ثبت‌شده</h2><span id="osintTotal" class="pill">۰ مورد</span></div><div class="tablewrap"><table><thead><tr><th>پلتفرم</th><th>محتوا / لینک</th><th>زمان ثبت</th><th>وضعیت بررسی</th></tr></thead><tbody id="osintRows"><tr><td colspan="4" class="muted">در حال دریافت…</td></tr></tbody></table></div></div>
+<div class="panel"><h2>تقاطع‌گیری اولیه</h2><p class="muted">مقایسه بر اساس لینک یکسان یا متن دقیقاً یکسان بین منابع؛ این تطبیق فقط شباهت محتوایی را نشان می‌دهد و به‌تنهایی اثبات ارتباط یا هماهنگی نیست.</p><button class="secondary" id="runCross">اجرای تطبیق</button><div id="crossResults" class="muted" style="margin-top:12px">هنوز اجرا نشده است.</div></div>
+<div class="notice">اتصال مستقیم و خودکار به API اینستاگرام و تلگرام در این نسخه پیاده‌سازی نشده است. این صفحه فعلاً ورود دستی/مجاز و ذخیره‌سازی امن در فضای کاری را فراهم می‌کند؛ اتصال رسمی API مرحله جداگانه‌ای است.</div></section>
+<section id="incidents" class="section"><h2>مدیریت رخدادها</h2><div class="panel"><form id="incidentForm"><div class="field"><label>عنوان رخداد</label><input id="incidentTitle" required maxlength="160"></div><div class="field"><label>شرح</label><textarea id="incidentDescription" rows="3"></textarea></div><div class="field"><label>شدت</label><select id="incidentSeverity"><option value="low">کم</option><option value="medium" selected>متوسط</option><option value="high">زیاد</option><option value="critical">بحرانی</option></select></div><button>ثبت رخداد</button><div id="incidentError" class="error hidden"></div></form></div><div class="panel tablewrap"><table><thead><tr><th>عنوان</th><th>شدت</th><th>وضعیت</th><th>تاریخ</th></tr></thead><tbody id="incidentRows"></tbody></table></div></section>
+<section id="sources" class="section"><h2>منابع</h2><div class="panel"><p class="muted">مدیریت فهرست منابع در گام بعد تکمیل می‌شود.</p></div></section><section id="reports" class="section"><h2>گزارش‌ها</h2><div class="panel"><p class="muted">خروجی گزارش تحلیلی در گام بعد تکمیل می‌شود.</p></div></section>
+</main></div></section></div>
+<script type="module">
+import {createClient} from 'https://esm.sh/@supabase/supabase-js@2';
+const URL='https://gjqcyspwsbwykbdujhmd.supabase.co',KEY='sb_publishable_PmmX1QVuErbHdPzUURhUXA_zyxBJzDC',WS='75529dae-98b8-4333-a6e2-ff6fb5bae20e';
+const db=createClient(URL,KEY),$=id=>document.getElementById(id);
+function err(id,msg){$(id).textContent=msg;$(id).classList.remove('hidden')}function clear(id){$(id).textContent='';$(id).classList.add('hidden')}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function show(user){$('loginView').classList.add('hidden');$('appView').classList.remove('hidden');$('userLabel').textContent=user.email||'کاربر مجاز'}
+function login(){ $('appView').classList.add('hidden');$('loginView').classList.remove('hidden')}
+async function count(t){let {count,error}=await db.from(t).select('*',{count:'exact',head:true}).eq('workspace_id',WS);if(error)throw error;return count||0}
+async function load(){
+ try{let [i,s,a,o]=await Promise.all([count('incidents'),count('sources'),count('alerts'),count('osint_items')]);$('incidentCount').textContent=i;$('sourceCount').textContent=s;$('alertCount').textContent=a;$('osintCount').textContent=o;$('connectionStatus').textContent='اتصال برقرار است؛ داده‌های فضای کاری دریافت شدند.';await loadIncidents();await loadOsint()}
+ catch(e){$('connectionStatus').textContent='خطا در دریافت داده‌ها: '+(e.message||'خطای نامشخص')}
+}
+async function loadIncidents(){let {data,error}=await db.from('incidents').select('title,severity,status,created_at').eq('workspace_id',WS).order('created_at',{ascending:false}).limit(30);if(error)throw error;$('incidentRows').innerHTML=data.length?data.map(x=>`<tr><td>${esc(x.title)}</td><td>${esc(x.severity)}</td><td>${esc(x.status)}</td><td>${new Date(x.created_at).toLocaleDateString('fa-IR')}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز رخدادی ثبت نشده است.</td></tr>'}
+let cached=[];
+async function loadOsint(){let {data,error}=await db.from('osint_items').select('id,platform,source_url,content_text,published_at,collected_at,verification_status,content_hash').eq('workspace_id',WS).order('collected_at',{ascending:false}).limit(200);if(error)throw error;cached=data||[];$('osintTotal').textContent=cached.length+' مورد';$('osintRows').innerHTML=cached.length?cached.map(x=>`<tr><td>${({instagram:'اینستاگرام',telegram:'تلگرام',web:'وب',manual:'دستی'})[x.platform]||esc(x.platform)}</td><td>${x.source_url?`<a href="${esc(x.source_url)}" target="_blank" rel="noopener" style="color:#7dd3fc">مشاهده منبع</a><br>`:''}${esc((x.content_text||'').slice(0,180))}</td><td>${new Date(x.collected_at).toLocaleString('fa-IR')}</td><td>${({unreviewed:'بررسی‌نشده',verified:'تأییدشده',disputed:'مورد اختلاف',rejected:'ردشده'})[x.verification_status]||esc(x.verification_status)}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز داده‌ای ثبت نشده است.</td></tr>'}
+$('loginForm').addEventListener('submit',async e=>{e.preventDefault();clear('loginError');$('loginBtn').disabled=true;let {data,error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});$('loginBtn').disabled=false;if(error){err('loginError',error.message);return}show(data.user);await load()});
+$('logoutBtn').addEventListener('click',async()=>{await db.auth.signOut();login()});
+document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{document.querySelectorAll('[data-page]').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.section').forEach(x=>x.classList.toggle('active',x.id===b.dataset.page))}));
+$('osintForm').addEventListener('submit',async e=>{e.preventDefault();clear('osintError');$('saveOsint').disabled=true;
+const text=$('contentText').value.trim(),url=$('sourceUrl').value.trim();if(!text&&!url){err('osintError','حداقل متن یا لینک منبع را وارد کن.');$('saveOsint').disabled=false;return}
+const tags=$('tags').value.split(',').map(x=>x.trim()).filter(Boolean);
+const payload={workspace_id:WS,platform:$('platform').value,source_url:url||null,content_text:text||null,published_at:$('publishedAt').value?new Date($('publishedAt').value).toISOString():null,tags,notes:$('notes').value.trim()||null,content_hash:text?text.toLowerCase().replace(/\s+/g,' ').trim():null};
+const {error}=await db.from('osint_items').insert(payload);$('saveOsint').disabled=false;if(error){err('osintError',error.message);return}$('osintForm').reset();await loadOsint();$('osintError').classList.add('hidden')});
+$('refreshOsint').addEventListener('click',async()=>{clear('osintError');try{await loadOsint()}catch(e){err('osintError',e.message)}});
+$('runCross').addEventListener('click',()=>{let groups=new Map();for(const x of cached){let key=x.source_url?.trim().toLowerCase()||x.content_hash?.trim();if(!key)continue;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(x)}let matches=[...groups.values()].filter(g=>g.length>1);$('crossResults').innerHTML=matches.length?matches.map(g=>`<div class="panel"><b>${g.length} مورد با لینک/متن یکسان</b><p class="muted">${g.map(x=>({instagram:'اینستاگرام',telegram:'تلگرام',web:'وب',manual:'دستی'})[x.platform]||esc(x.platform)).join('، ')}</p><small>این فقط تطبیق فنی محتواست؛ برای نتیجه‌گیری، منبع و زمینه باید جداگانه بررسی شود.</small></div>`).join(''):'مورد یکسانی بین داده‌های فعلی پیدا نشد.'});
+$('incidentForm').addEventListener('submit',async e=>{e.preventDefault();clear('incidentError');let {error}=await db.from('incidents').insert({workspace_id:WS,title:$('incidentTitle').value.trim(),description:$('incidentDescription').value.trim(),severity:$('incidentSeverity').value,status:'open'});if(error){err('incidentError',error.message);return}e.target.reset();await loadIncidents();await load()});
+let {data:{session}}=await db.auth.getSession();if(session){show(session.user);await load()}else login();db.auth.onAuthStateChange((_e,s)=>{if(!s)login()});
+</script></body></html>
