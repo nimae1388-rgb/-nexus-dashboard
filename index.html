@@ -23,7 +23,7 @@
 <div class="field"><label>شرح فرمان</label><textarea id="jobCommand" rows="4" maxlength="4000" required placeholder="مثلاً: گزارش‌های عمومی وب درباره آگهی‌های غیرقانونی فروش سلاح در شهرستان قدس را در بازه هفت روز اخیر پیدا و منابع را ثبت کن."></textarea></div>
 <div class="row"><div class="field" style="flex:1;min-width:160px"><label>منابع مورد بررسی</label><select id="jobScope"><option value="web">وب عمومی</option><option value="telegram">تلگرام عمومی و مجاز</option><option value="instagram">اینستاگرام از مسیرهای مجاز</option><option value="multi">چند منبع مجاز</option></select></div>
 <div class="field" style="flex:1;min-width:160px"><label>اولویت</label><select id="jobPriority"><option value="normal">عادی</option><option value="high">بالا</option></select></div></div>
-<div class="row"><button id="submitJob">ثبت فرمان</button><button type="button" class="secondary" id="refreshJobs">بازخوانی مأموریت‌ها</button></div><div id="jobError" class="error hidden"></div>
+<div class="row"><button id="submitJob">ثبت فرمان</button><button type="button" class="secondary" id="refreshJobs">بازخوانی مأموریت‌ها</button></div><div id="jobError" class="error hidden"></div><div id="jobMessage" class="notice hidden" style="margin-top:10px"></div>
 </form></div>
 <div class="panel"><div class="row" style="justify-content:space-between"><h2>مأموریت‌های ثبت‌شده</h2><span id="jobTotal" class="pill">۰ مأموریت</span></div>
 <div class="tablewrap"><table><thead><tr><th>فرمان</th><th>منبع</th><th>وضعیت</th><th>زمان ثبت</th></tr></thead><tbody id="jobRows"><tr><td colspan="4" class="muted">در حال دریافت…</td></tr></tbody></table></div>
@@ -67,13 +67,77 @@ async function loadJobs(){
  $('jobRows').innerHTML=jobsCache.length?jobsCache.map(j=>`<tr><td>${esc(j.command)}</td><td>${({web:'وب عمومی',telegram:'تلگرام',instagram:'اینستاگرام',multi:'چندمنبع'})[j.source_scope]||esc(j.source_scope)}</td><td>${({queued:'در صف اجرا',running:'در حال اجرا',completed:'تکمیل‌شده',failed:'ناموفق',cancelled:'لغوشده'})[j.status]||esc(j.status)}</td><td>${new Date(j.created_at).toLocaleString('fa-IR')}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز فرمانی ثبت نشده است.</td></tr>';
 }
 $('jobForm').addEventListener('submit',async e=>{
- e.preventDefault();clear('jobError');$('submitJob').disabled=true;
+ e.preventDefault();
+ clear('jobError');
+ $('jobMessage').classList.add('hidden');
+ $('submitJob').disabled=true;
+
  const command=$('jobCommand').value.trim();
- if(!command){err('jobError','شرح فرمان را وارد کن.');$('submitJob').disabled=false;return}
- const {error}=await db.from('osint_jobs').insert({workspace_id:WS,command,source_scope:$('jobScope').value,priority:$('jobPriority').value,status:'queued'});
- $('submitJob').disabled=false;
- if(error){err('jobError','ثبت فرمان انجام نشد: '+error.message);return}
- $('jobForm').reset();await loadJobs();clear('jobError');
+ const scope=$('jobScope').value;
+ const priority=$('jobPriority').value;
+
+ if(!command){
+  err('jobError','شرح فرمان را وارد کن.');
+  $('submitJob').disabled=false;
+  return;
+ }
+
+ try {
+  const {data:job,error:insertError}=await db
+   .from('osint_jobs')
+   .insert({
+    workspace_id:WS,
+    command,
+    source_scope:scope,
+    priority,
+    status:'queued'
+   })
+   .select('id')
+   .single();
+
+  if(insertError) throw insertError;
+
+  $('jobForm').reset();
+  await loadJobs();
+
+  if(scope!=='web'){
+   $('jobMessage').textContent='فرمان ذخیره شد؛ اجرای خودکار در این نسخه فقط برای «وب عمومی» فعال است. این مأموریت در صف باقی ماند.';
+   $('jobMessage').classList.remove('hidden');
+   return;
+  }
+
+  $('jobMessage').textContent='فرمان ثبت شد؛ جست‌وجوی وب در حال اجراست…';
+  $('jobMessage').classList.remove('hidden');
+
+  const {data:runResult,error:runError}=await db.functions.invoke(
+   'nexus-web-search',
+   {body:{job_id:job.id}}
+  );
+
+  if(runError){
+   let detail=runError.message||'خطای نامشخص';
+   if(runError.context){
+    try {
+     const body=await runError.context.json();
+     if(body.error) detail=body.error;
+    } catch {}
+   }
+   throw new Error('فرمان ثبت شد، اما اجرای جست‌وجو ناموفق بود: '+detail);
+  }
+
+  await loadJobs();
+  await loadOsint();
+  await load();
+
+  $('jobMessage').textContent=runResult?.summary||'جست‌وجو تمام شد؛ نتایج ذخیره شدند.';
+  $('jobMessage').classList.remove('hidden');
+
+ } catch(error) {
+  err('jobError',error.message||'خطای نامشخص در ثبت یا اجرای فرمان');
+  try { await loadJobs(); } catch {}
+ } finally {
+  $('submitJob').disabled=false;
+ }
 });
 $('refreshJobs').addEventListener('click',async()=>{clear('jobError');try{await loadJobs()}catch(e){err('jobError',e.message)}});
 async function loadOsint(){let {data,error}=await db.from('osint_items').select('id,platform,source_url,content_text,published_at,collected_at,verification_status,content_hash').eq('workspace_id',WS).order('collected_at',{ascending:false}).limit(200);if(error)throw error;cached=data||[];$('osintTotal').textContent=cached.length+' مورد';$('osintRows').innerHTML=cached.length?cached.map(x=>`<tr><td>${({instagram:'اینستاگرام',telegram:'تلگرام',web:'وب',manual:'دستی'})[x.platform]||esc(x.platform)}</td><td>${x.source_url?`<a href="${esc(x.source_url)}" target="_blank" rel="noopener" style="color:#7dd3fc">مشاهده منبع</a><br>`:''}${esc((x.content_text||'').slice(0,180))}</td><td>${new Date(x.collected_at).toLocaleString('fa-IR')}</td><td>${({unreviewed:'بررسی‌نشده',verified:'تأییدشده',disputed:'مورد اختلاف',rejected:'ردشده'})[x.verification_status]||esc(x.verification_status)}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز داده‌ای ثبت نشده است.</td></tr>'}
