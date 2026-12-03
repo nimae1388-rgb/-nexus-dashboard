@@ -12,8 +12,23 @@
 <section id="loginView" class="login"><div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>مرکز مدیریت و تحلیل اطلاعات متن‌باز</small></div></div><hr><h2>ورود به سامانه</h2><p class="muted">با حساب مجاز Supabase وارد شوید.</p><form id="loginForm"><div class="field"><label>ایمیل حساب فنی</label><input id="email" type="email" required autocomplete="username"></div><div class="field"><label>رمز عبور</label><input id="password" type="password" required autocomplete="current-password"></div><button id="loginBtn">ورود امن</button><div id="loginError" class="error hidden"></div></form><p class="notice">از داده‌های عمومی و مجاز استفاده کنید. کلید مدیریتی در مرورگر قرار ندارد.</p></section>
 <section id="appView" class="hidden"><header class="top"><div class="brand"><div class="logo">N</div><div><h1>NEXUS</h1><small>مرکز مدیریت و تحلیل اطلاعات متن‌باز</small></div></div><div class="row"><span id="userLabel" class="pill"></span><button class="secondary" id="logoutBtn">خروج</button></div></header>
 <div class="layout"><aside><div class="nav">
-<button class="active" data-page="overview">نمای کلی</button><button data-page="osint">میز کار OSINT</button><button data-page="incidents">رخدادها</button><button data-page="sources">منابع</button><button data-page="reports">گزارش‌ها</button></div></aside><main>
+<button class="active" data-page="overview">نمای کلی</button><button data-page="command">مرکز فرماندهی</button><button data-page="osint">میز کار OSINT</button><button data-page="incidents">رخدادها</button><button data-page="sources">منابع</button><button data-page="reports">گزارش‌ها</button></div></aside><main>
 <section id="overview" class="section active"><h2>داشبورد عملیاتی</h2><p class="muted">خلاصه فضای کاری NEXUS</p><div class="grid"><div class="stat"><small>رخدادها</small><b id="incidentCount">—</b></div><div class="stat"><small>منابع</small><b id="sourceCount">—</b></div><div class="stat"><small>هشدارها</small><b id="alertCount">—</b></div><div class="stat"><small>اقلام OSINT</small><b id="osintCount">—</b></div></div><div class="panel"><h2>وضعیت اتصال</h2><p id="connectionStatus" class="muted">در حال بررسی…</p><p class="notice">نتیجه‌های تحلیلی باید همراه با منبع و زمان ثبت شوند و پیش از هر تصمیمی بازبینی انسانی شوند.</p></div></section>
+
+<section id="command" class="section">
+<div class="row" style="justify-content:space-between"><div><h2>مرکز فرماندهی OSINT</h2><small class="muted">تعریف و پیگیری مأموریت‌های جست‌وجوی منابع عمومی</small></div><span class="pill">مدیریت مأموریت</span></div>
+<div class="panel"><h2>فرمان جدید</h2>
+<p class="notice">فرمان‌ها برای بررسی محتوای عمومی و فعالیت‌های مستند هستند. از درخواست شناسایی اشخاص، حدس محل سکونت یا ساخت شبکه ارتباطی افراد خودداری کنید.</p>
+<form id="jobForm">
+<div class="field"><label>شرح فرمان</label><textarea id="jobCommand" rows="4" maxlength="4000" required placeholder="مثلاً: گزارش‌های عمومی وب درباره آگهی‌های غیرقانونی فروش سلاح در شهرستان قدس را در بازه هفت روز اخیر پیدا و منابع را ثبت کن."></textarea></div>
+<div class="row"><div class="field" style="flex:1;min-width:160px"><label>منابع مورد بررسی</label><select id="jobScope"><option value="web">وب عمومی</option><option value="telegram">تلگرام عمومی و مجاز</option><option value="instagram">اینستاگرام از مسیرهای مجاز</option><option value="multi">چند منبع مجاز</option></select></div>
+<div class="field" style="flex:1;min-width:160px"><label>اولویت</label><select id="jobPriority"><option value="normal">عادی</option><option value="high">بالا</option></select></div></div>
+<div class="row"><button id="submitJob">ثبت فرمان</button><button type="button" class="secondary" id="refreshJobs">بازخوانی مأموریت‌ها</button></div><div id="jobError" class="error hidden"></div>
+</form></div>
+<div class="panel"><div class="row" style="justify-content:space-between"><h2>مأموریت‌های ثبت‌شده</h2><span id="jobTotal" class="pill">۰ مأموریت</span></div>
+<div class="tablewrap"><table><thead><tr><th>فرمان</th><th>منبع</th><th>وضعیت</th><th>زمان ثبت</th></tr></thead><tbody id="jobRows"><tr><td colspan="4" class="muted">در حال دریافت…</td></tr></tbody></table></div>
+<p class="muted" style="font-size:12px">در این مرحله فرمان‌ها در صف ذخیره می‌شوند. اجرای خودکار واقعی پس از اتصال Worker جمع‌آوری به صف فعال خواهد شد؛ ثبت فرمان به معنی انجام جست‌وجو نیست.</p></div>
+</section>
 <section id="osint" class="section"><div class="row" style="justify-content:space-between"><div><h2>میز کار OSINT</h2><small class="muted">ثبت و مقایسه محتوای عمومی و مجاز</small></div><span class="pill">نسخه اولیه</span></div>
 <div class="panel"><h2>ثبت محتوای عمومی</h2><form id="osintForm">
 <div class="row"><div class="field" style="flex:1;min-width:145px"><label>پلتفرم</label><select id="platform"><option value="instagram">اینستاگرام</option><option value="telegram">تلگرام</option><option value="web">وب</option><option value="manual">ورود دستی</option></select></div><div class="field" style="flex:2;min-width:190px"><label>لینک عمومی محتوا</label><input id="sourceUrl" type="url" placeholder="https://..."></div></div>
@@ -37,11 +52,30 @@ function show(user){$('loginView').classList.add('hidden');$('appView').classLis
 function login(){ $('appView').classList.add('hidden');$('loginView').classList.remove('hidden')}
 async function count(t){let {count,error}=await db.from(t).select('*',{count:'exact',head:true}).eq('workspace_id',WS);if(error)throw error;return count||0}
 async function load(){
- try{let [i,s,a,o]=await Promise.all([count('incidents'),count('sources'),count('alerts'),count('osint_items')]);$('incidentCount').textContent=i;$('sourceCount').textContent=s;$('alertCount').textContent=a;$('osintCount').textContent=o;$('connectionStatus').textContent='اتصال برقرار است؛ داده‌های فضای کاری دریافت شدند.';await loadIncidents();await loadOsint()}
+ try{let [i,s,a,o]=await Promise.all([count('incidents'),count('sources'),count('alerts'),count('osint_items')]);$('incidentCount').textContent=i;$('sourceCount').textContent=s;$('alertCount').textContent=a;$('osintCount').textContent=o;$('connectionStatus').textContent='اتصال برقرار است؛ داده‌های فضای کاری دریافت شدند.';await loadIncidents();await loadOsint();await loadJobs()}
  catch(e){$('connectionStatus').textContent='خطا در دریافت داده‌ها: '+(e.message||'خطای نامشخص')}
 }
 async function loadIncidents(){let {data,error}=await db.from('incidents').select('title,severity,status,created_at').eq('workspace_id',WS).order('created_at',{ascending:false}).limit(30);if(error)throw error;$('incidentRows').innerHTML=data.length?data.map(x=>`<tr><td>${esc(x.title)}</td><td>${esc(x.severity)}</td><td>${esc(x.status)}</td><td>${new Date(x.created_at).toLocaleDateString('fa-IR')}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز رخدادی ثبت نشده است.</td></tr>'}
+
 let cached=[];
+let jobsCache=[];
+async function loadJobs(){
+ const {data,error}=await db.from('osint_jobs').select('id,command,source_scope,priority,status,created_at').eq('workspace_id',WS).order('created_at',{ascending:false}).limit(100);
+ if(error)throw error;
+ jobsCache=data||[];
+ $('jobTotal').textContent=jobsCache.length+' مأموریت';
+ $('jobRows').innerHTML=jobsCache.length?jobsCache.map(j=>`<tr><td>${esc(j.command)}</td><td>${({web:'وب عمومی',telegram:'تلگرام',instagram:'اینستاگرام',multi:'چندمنبع'})[j.source_scope]||esc(j.source_scope)}</td><td>${({queued:'در صف اجرا',running:'در حال اجرا',completed:'تکمیل‌شده',failed:'ناموفق',cancelled:'لغوشده'})[j.status]||esc(j.status)}</td><td>${new Date(j.created_at).toLocaleString('fa-IR')}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز فرمانی ثبت نشده است.</td></tr>';
+}
+$('jobForm').addEventListener('submit',async e=>{
+ e.preventDefault();clear('jobError');$('submitJob').disabled=true;
+ const command=$('jobCommand').value.trim();
+ if(!command){err('jobError','شرح فرمان را وارد کن.');$('submitJob').disabled=false;return}
+ const {error}=await db.from('osint_jobs').insert({workspace_id:WS,command,source_scope:$('jobScope').value,priority:$('jobPriority').value,status:'queued'});
+ $('submitJob').disabled=false;
+ if(error){err('jobError','ثبت فرمان انجام نشد: '+error.message);return}
+ $('jobForm').reset();await loadJobs();clear('jobError');
+});
+$('refreshJobs').addEventListener('click',async()=>{clear('jobError');try{await loadJobs()}catch(e){err('jobError',e.message)}});
 async function loadOsint(){let {data,error}=await db.from('osint_items').select('id,platform,source_url,content_text,published_at,collected_at,verification_status,content_hash').eq('workspace_id',WS).order('collected_at',{ascending:false}).limit(200);if(error)throw error;cached=data||[];$('osintTotal').textContent=cached.length+' مورد';$('osintRows').innerHTML=cached.length?cached.map(x=>`<tr><td>${({instagram:'اینستاگرام',telegram:'تلگرام',web:'وب',manual:'دستی'})[x.platform]||esc(x.platform)}</td><td>${x.source_url?`<a href="${esc(x.source_url)}" target="_blank" rel="noopener" style="color:#7dd3fc">مشاهده منبع</a><br>`:''}${esc((x.content_text||'').slice(0,180))}</td><td>${new Date(x.collected_at).toLocaleString('fa-IR')}</td><td>${({unreviewed:'بررسی‌نشده',verified:'تأییدشده',disputed:'مورد اختلاف',rejected:'ردشده'})[x.verification_status]||esc(x.verification_status)}</td></tr>`).join(''):'<tr><td colspan="4" class="muted">هنوز داده‌ای ثبت نشده است.</td></tr>'}
 $('loginForm').addEventListener('submit',async e=>{e.preventDefault();clear('loginError');$('loginBtn').disabled=true;let {data,error}=await db.auth.signInWithPassword({email:$('email').value.trim(),password:$('password').value});$('loginBtn').disabled=false;if(error){err('loginError',error.message);return}show(data.user);await load()});
 $('logoutBtn').addEventListener('click',async()=>{await db.auth.signOut();login()});
