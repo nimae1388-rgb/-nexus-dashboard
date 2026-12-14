@@ -1,0 +1,541 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+type Platform = "web" | "telegram" | "instagram";
+type SearchTarget = {
+  platform: Platform;
+  prefix: string;
+  label: string;
+};
+type TavilyResult = {
+  url?: string;
+  title?: string;
+  content?: string;
+  published_date?: string;
+  score?: number;
+  [key: string]: unknown;
+};
+type RankedResult = TavilyResult & {
+  provider: string;
+  normalized_url: string;
+  quality_score: number;
+  matched_terms: string[];
+  relevance_reason: string;
+  public_identity: {
+    platform: Platform;
+    handle: string | null;
+    identity_type: string | null;
+    profile_url: string | null;
+  };
+};
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+function response(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function normalizeText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[ي]/g, "ی")
+    .replace(/[ك]/g, "ک")
+    .replace(/[ۀة]/g, "ه")
+    .replace(/[إأٱ]/g, "ا")
+    .replace(/[۰-۹]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹".indexOf(digit).toString())
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const STOP_WORDS = new Set([
+  "از", "به", "با", "در", "برای", "روی", "تا", "که", "این", "آن", "یک", "و", "یا", "را", "های", "ها",
+  "the", "and", "for", "with", "from", "into", "about", "this", "that", "are", "was", "were", "what", "where",
+  "گزارش", "گزارشهای", "گزارشهای", "پیدا", "کن", "کنید", "بررسی", "بررسیکن", "بررسیکنید", "جستجو", "جستوجو",
+  "محتوای", "عمومی", "منابع", "منبع", "صفحات", "صفحه", "بازه", "روز", "اخیر", "مرتبط", "درباره", "مورد", "موارد", "اطلاعات", "جمعآوری", "ثبت", "کنه",
+]);
+
+function getTerms(value: string): string[] {
+  return Array.from(new Set(
+    normalizeText(value)
+      .split(" ")
+      .filter((term) => term.length >= 2 && !STOP_WORDS.has(term)),
+  )).slice(0, 24);
+}
+
+function normalizeUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    parsed.hash = "";
+    parsed.hostname = parsed.hostname.toLowerCase().replace(/^www\./, "");
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (/^(utm_.+|fbclid|gclid|igshid|ref|source)$/i.test(key)) {
+        parsed.searchParams.delete(key);
+      }
+    }
+    parsed.searchParams.sort();
+    parsed.pathname = parsed.pathname.replace(/\/{2,}/g, "/").replace(/\/$/, "") || "/";
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function extractPublicIdentity(rawUrl: string, platform: Platform) {
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    const parts = url.pathname.split("/").filter(Boolean);
+
+    if (platform === "telegram" && (host === "t.me" || host.endsWith(".t.me"))) {
+      const first = parts[0] || "";
+      const reserved = new Set(["s", "share", "joinchat", "addstickers", "addemoji", "proxy", "iv", "c"]);
+      if (!first || reserved.has(first.toLowerCase()) || first.startsWith("+")) {
+        return { platform, handle: null, identity_type: null, profile_url: null };
+      }
+      const handle = first.replace(/^@/, "");
+      if (!/^[a-zA-Z0-9_]{5,}$/.test(handle)) {
+        return { platform, handle: null, identity_type: null, profile_url: null };
+      }
+      return {
+        platform,
+        handle: `@${handle}`,
+        identity_type: "public_telegram_username",
+        profile_url: `https://t.me/${handle}`,
+      };
+    }
+
+    if (platform === "instagram" && (host === "instagram.com" || host.endsWith(".instagram.com"))) {
+      const first = parts[0] || "";
+      const reserved = new Set([
+        "p", "reel", "reels", "stories", "explore", "accounts", "direct", "about",
+        "legal", "developer", "tags", "locations", "tv",
+      ]);
+      if (!first || reserved.has(first.toLowerCase()) || first.startsWith("+")) {
+        return { platform, handle: null, identity_type: null, profile_url: null };
+      }
+      if (!/^[a-zA-Z0-9._]{1,30}$/.test(first)) {
+        return { platform, handle: null, identity_type: null, profile_url: null };
+      }
+      return {
+        platform,
+        handle: `@${first}`,
+        identity_type: "public_instagram_username",
+        profile_url: `https://www.instagram.com/${first}/`,
+      };
+    }
+  } catch {
+    // Invalid or unsupported URL: no public identity can be extracted.
+  }
+  return { platform, handle: null, identity_type: null, profile_url: null };
+}
+
+function pageQuery(query: string, platform: Platform, page: number): string {
+  if (page <= 1) return query;
+  const variants: Record<Platform, string[]> = {
+    web: ["additional public sources", "other reports and articles", "related official documents", "independent coverage"],
+    telegram: ["public Telegram channel posts", "public t.me messages", "other public Telegram channels", "public Telegram announcements"],
+    instagram: ["public Instagram posts", "public Instagram reels", "other public Instagram pages", "public instagram.com content"],
+  };
+  const terms = variants[platform];
+  return `${query} ${terms[(page - 2) % terms.length]}`;
+}
+
+function buildQueryPlan(query: string, platform: Platform, page: number): string[] {
+  const base = pageQuery(query, platform, page).trim();
+  const terms = getTerms(query);
+  const compact = terms.slice(0, 12).join(" ");
+  const midpoint = Math.max(2, Math.ceil(terms.length / 2));
+  const firstHalf = terms.slice(0, midpoint).join(" ");
+  const secondHalf = terms.slice(midpoint).join(" ");
+  const candidates = [
+    base,
+    `"${base}"`,
+    compact ? `${base} ${compact}` : base,
+    firstHalf ? `${firstHalf} ${base}` : base,
+    secondHalf ? `${base} ${secondHalf}` : base,
+  ];
+  return Array.from(new Set(candidates.map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean))).slice(0, 5);
+}
+
+function titleSimilarity(a: string, b: string): number {
+  const left = new Set(getTerms(a));
+  const right = new Set(getTerms(b));
+  if (!left.size || !right.size) return 0;
+  let overlap = 0;
+  for (const term of left) if (right.has(term)) overlap++;
+  return overlap / Math.max(left.size, right.size);
+}
+
+function scoreResult(
+  query: string,
+  queryTerms: string[],
+  item: TavilyResult,
+  platform: Platform,
+): RankedResult | null {
+  if (!item.url) return null;
+  const normalizedUrl = normalizeUrl(String(item.url));
+  if (!normalizedUrl) return null;
+
+  const title = String(item.title || "");
+  const content = String(item.content || "");
+  const normalizedTitle = normalizeText(title);
+  const normalizedContent = normalizeText(content);
+  const combined = `${normalizedTitle} ${normalizedContent}`;
+  const matchedTerms = queryTerms.filter((term) => combined.includes(term));
+  const titleMatches = queryTerms.filter((term) => normalizedTitle.includes(term));
+  const termCoverage = queryTerms.length ? matchedTerms.length / queryTerms.length : 0;
+  const titleCoverage = queryTerms.length ? titleMatches.length / queryTerms.length : 0;
+  const tavilyScore = Math.max(0, Math.min(1, Number(item.score) || 0));
+  const normalizedQuery = normalizeText(query);
+  const exactPhraseMatch = normalizedQuery.length >= 5 && combined.includes(normalizedQuery);
+
+  const qualityScore = Math.round(Math.min(
+    1,
+    (tavilyScore * 0.45) +
+      (termCoverage * 0.35) +
+      (titleCoverage * 0.15) +
+      (exactPhraseMatch ? 0.05 : 0),
+  ) * 100);
+
+  const reasons: string[] = [];
+  if (tavilyScore > 0) reasons.push("امتیاز ارتباط موتور جست‌وجو");
+  if (matchedTerms.length) reasons.push(`تطبیق ${matchedTerms.length} واژه از ${queryTerms.length} واژه کلیدی`);
+  if (titleMatches.length) reasons.push("وجود واژه‌های جست‌وجو در عنوان");
+  if (exactPhraseMatch) reasons.push("تطبیق عبارت کامل");
+
+  return {
+    ...item,
+    provider: "Tavily public index",
+    normalized_url: normalizedUrl,
+    quality_score: qualityScore,
+    matched_terms: matchedTerms,
+    relevance_reason: reasons.length
+      ? reasons.join("؛ ")
+      : "ارتباط صرفاً بر اساس رتبه موتور جست‌وجو؛ نیازمند بررسی انسانی",
+    public_identity: extractPublicIdentity(String(item.url), platform),
+  };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+  if (req.method !== "POST") return response({ error: "Method not allowed" }, 405);
+
+  let supabase: ReturnType<typeof createClient> | null = null;
+  let jobId: string | null = null;
+
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const tavilyKey = Deno.env.get("TAVILY_API_KEY");
+    const publishableKeys = Deno.env.get("SUPABASE_PUBLISHABLE_KEYS");
+    let publishableKey = Deno.env.get("SUPABASE_ANON_KEY");
+
+    if (publishableKeys) {
+      try {
+        publishableKey = JSON.parse(publishableKeys).default || publishableKey;
+      } catch {
+        throw new Error("SUPABASE_PUBLISHABLE_KEYS secret is not valid JSON");
+      }
+    }
+
+    if (!supabaseUrl || !publishableKey || !tavilyKey) {
+      return response({
+        error: "Server configuration is incomplete. Check SUPABASE_URL, Supabase publishable/anon key, and TAVILY_API_KEY secrets.",
+      }, 500);
+    }
+
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader?.startsWith("Bearer ")) {
+      return response({ error: "Authentication required" }, 401);
+    }
+
+    const token = authHeader.slice(7);
+    supabase = createClient(supabaseUrl, publishableKey, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+
+    const { data: userData, error: authError } = await supabase.auth.getUser(token);
+    if (authError || !userData.user) return response({ error: "Invalid user session" }, 401);
+
+    const body = await req.json();
+    jobId = body.job_id;
+    if (!jobId || typeof jobId !== "string") {
+      return response({ error: "job_id is required" }, 400);
+    }
+
+    const pageValue = Number(body.page ?? 1);
+    const page = Number.isInteger(pageValue) ? Math.max(1, Math.min(20, pageValue)) : 1;
+
+    const { data: job, error: jobError } = await supabase
+      .from("osint_jobs")
+      .select("*")
+      .eq("id", jobId)
+      .single();
+
+    if (jobError || !job) return response({ error: "Job not found or access denied" }, 404);
+    if (job.status !== "queued") return response({ error: "Job is not queued" }, 409);
+
+    const scope = String(job.source_scope || "web").toLowerCase();
+    const scopeConfig: Record<string, SearchTarget[]> = {
+      web: [{ platform: "web", prefix: "", label: "وب" }],
+      telegram: [{ platform: "telegram", prefix: "site:t.me ", label: "تلگرام عمومی" }],
+      instagram: [{ platform: "instagram", prefix: "site:instagram.com ", label: "اینستاگرام عمومی" }],
+      multi: [
+        { platform: "web", prefix: "", label: "وب" },
+        { platform: "telegram", prefix: "site:t.me ", label: "تلگرام عمومی" },
+        { platform: "instagram", prefix: "site:instagram.com ", label: "اینستاگرام عمومی" },
+      ],
+    };
+
+    const targets = scopeConfig[scope];
+    if (!targets) {
+      return response({ error: `Unsupported source_scope: ${scope}. Use web, telegram, instagram, or multi.` }, 400);
+    }
+
+    const query = String(job.command || "").trim().slice(0, 1000);
+    if (!query) return response({ error: "The search command is empty" }, 400);
+    const queryTerms = getTerms(query);
+
+    const { error: updateError } = await supabase
+      .from("osint_jobs")
+      .update({ status: "running", error_message: null })
+      .eq("id", jobId);
+    if (updateError) throw updateError;
+
+    // Five Basic searches per selected source: a base query, exact phrase,
+    // keyword-focused query, and two term-focused variants. Each call returns <=20.
+    const searchRuns = await Promise.all(targets.map(async (target) => {
+      const queryPlan = buildQueryPlan(query, target.platform, page);
+      const allResults: RankedResult[] = [];
+      for (const expandedQuery of queryPlan) {
+        const scopedQuery = `${target.prefix}${expandedQuery}`.trim();
+        const tavilyResponse = await fetch("https://api.tavily.com/search", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${tavilyKey}`,
+          },
+          body: JSON.stringify({
+            query: scopedQuery,
+            search_depth: "basic",
+            topic: "general",
+            max_results: 20,
+            include_answer: false,
+            include_raw_content: false,
+          }),
+        });
+        if (!tavilyResponse.ok) {
+          const detail = await tavilyResponse.text();
+          throw new Error(`Tavily search failed (${tavilyResponse.status}): ${detail.slice(0, 220)}`);
+        }
+        const data = await tavilyResponse.json();
+        for (const rawItem of (Array.isArray(data.results) ? data.results : []) as TavilyResult[]) {
+          const ranked = scoreResult(query, queryTerms, rawItem, target.platform);
+          if (!ranked) continue;
+          try {
+            const parsed = new URL(ranked.normalized_url);
+            const host = parsed.hostname.toLowerCase();
+            if (target.platform === "telegram" && !(host === "t.me" || host.endsWith(".t.me"))) continue;
+            if (target.platform === "instagram" && !(host === "instagram.com" || host.endsWith(".instagram.com"))) continue;
+            allResults.push({ ...ranked, expanded_query: expandedQuery } as RankedResult);
+          } catch { /* Ignore malformed URLs. */ }
+        }
+      }
+
+      // Deduplicate by normalized URL, then by near-identical titles.
+      const unique = new Map<string, RankedResult>();
+      const titleWinners: RankedResult[] = [];
+      for (const ranked of allResults.sort((a, b) => b.quality_score - a.quality_score)) {
+        if (unique.has(ranked.normalized_url)) continue;
+        const title = String(ranked.title || "");
+        if (title && titleWinners.some(old => titleSimilarity(title, String(old.title || "")) >= 0.92)) continue;
+        unique.set(ranked.normalized_url, ranked);
+        if (title) titleWinners.push(ranked);
+      }
+      return {
+        target,
+        expanded_query: queryPlan[0] || query,
+        results: Array.from(unique.values()).sort((a, b) => b.quality_score - a.quality_score),
+        candidates: unique.size,
+        queries_run: queryPlan.length,
+      };
+    }));
+
+    let foundCount = 0;
+    let duplicateCount = 0;
+    const sourceCounts: Record<string, { found: number; saved: number; duplicates: number }> = {};
+    const candidates: Array<{ target: SearchTarget; item: RankedResult; publishedAt: string | null }> = [];
+
+    for (const run of searchRuns) {
+      sourceCounts[run.target.platform] = { found: 0, saved: 0, duplicates: 0 };
+
+      // Exclude URLs already collected for this exact query, workspace and platform.
+      // Other searches in the workspace must not suppress relevant results.
+      const { data: previousRows, error: previousError } = await supabase
+        .from("osint_items")
+        .select("source_url,content_text,metadata")
+        .eq("workspace_id", job.workspace_id)
+        .eq("platform", run.target.platform)
+        .eq("metadata->>search_query", query)
+        .range(0, 1999);
+
+      if (previousError) throw previousError;
+
+      const existingUrls = new Set<string>();
+      const previousTitles: string[] = [];
+      for (const row of previousRows || []) {
+        const normalized = row.source_url ? normalizeUrl(String(row.source_url)) : null;
+        if (normalized) existingUrls.add(normalized);
+        const oldTitle = String(row.metadata?.title || "");
+        if (oldTitle) previousTitles.push(oldTitle);
+      }
+
+      for (const item of run.results) {
+        foundCount++;
+        sourceCounts[run.target.platform].found++;
+        const itemTitle = String(item.title || "");
+        const nearPrevious = itemTitle && previousTitles.some(old => titleSimilarity(itemTitle, old) >= 0.92);
+        if (existingUrls.has(item.normalized_url) || nearPrevious) {
+          duplicateCount++;
+          sourceCounts[run.target.platform].duplicates++;
+          continue;
+        }
+
+        let publishedAt: string | null = null;
+        if (item.published_date) {
+          const parsedDate = new Date(String(item.published_date));
+          if (!Number.isNaN(parsedDate.getTime())) publishedAt = parsedDate.toISOString();
+        }
+
+        candidates.push({ target: run.target, item, publishedAt });
+        existingUrls.add(item.normalized_url);
+        if (itemTitle) previousTitles.push(itemTitle);
+      }
+    }
+
+    // Aim for up to 100 new records per mission. First reserve a fair share
+    // for each selected platform, then fill remaining places by relevance.
+    candidates.sort((a, b) => b.item.quality_score - a.item.quality_score);
+    const perSourceCap = Math.ceil(100 / targets.length);
+    const pageResults: typeof candidates = [];
+    const selected = new Set<string>();
+    for (const target of targets) {
+      const sourceItems = candidates.filter(x => x.target.platform === target.platform).slice(0, perSourceCap);
+      for (const item of sourceItems) {
+        if (pageResults.length >= 100) break;
+        pageResults.push(item);
+        selected.add(item.item.normalized_url);
+      }
+    }
+    for (const item of candidates) {
+      if (pageResults.length >= 100) break;
+      if (!selected.has(item.item.normalized_url)) {
+        pageResults.push(item);
+        selected.add(item.item.normalized_url);
+      }
+    }
+    pageResults.sort((a, b) => b.item.quality_score - a.item.quality_score);
+
+    let savedCount = 0;
+    for (const entry of pageResults) {
+      const { target, item, publishedAt } = entry;
+      const title = String(item.title || "Untitled source");
+      const content = String(item.content || "");
+
+      const { error: insertError } = await supabase.from("osint_items").insert({
+        workspace_id: job.workspace_id,
+        platform: target.platform,
+        source_url: String(item.url),
+        content_text: `${title}\n\n${content}`.slice(0, 8000),
+        published_at: publishedAt,
+        verification_status: "unreviewed",
+        confidence: null,
+        notes: "نتیجه از نمایه عمومی وب گردآوری شده است. امتیاز فقط میزان تطبیق با عبارت جست‌وجو را نشان می‌دهد و تأیید صحت محتوا نیست.",
+        metadata: {
+          title,
+          search_query: query,
+          expanded_query: String((item as any).expanded_query || pageQuery(query, target.platform, page)),
+          search_page: page,
+          public_identity: item.public_identity,
+          relevance_score: Number(item.score) || null,
+          nexus_quality_score: item.quality_score,
+          matched_terms: item.matched_terms,
+          relevance_reason: item.relevance_reason,
+          date_source: publishedAt ? "Tavily supplied date" : null,
+          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS local relevance ranking",
+          public_index_only: true,
+          ranking_version: "nexus-relevance-v3",
+          duplicate_check: "normalized_url_and_near_identical_title",
+          pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
+        },
+        created_by: userData.user.id,
+      });
+
+      if (insertError) {
+        console.error("Could not save result:", insertError.message);
+        continue;
+      }
+
+      sourceCounts[target.platform].saved++;
+      savedCount++;
+    }
+
+    const requests = searchRuns.reduce((count, run) => count + run.queries_run, 0);
+    const summary = `نوبت ${page}: ${savedCount} نتیجه جدید از حداکثر ۱۰۰ مورد ذخیره شد؛ ${duplicateCount} مورد تکراری یا بسیار مشابه کنار گذاشته شد. ${requests} درخواست جست‌وجوی Basic اجرا شد. نتایج بر اساس ارتباط رتبه‌بندی شده‌اند و نیازمند بررسی انسانی هستند.`;
+
+    const { error: finishError } = await supabase
+      .from("osint_jobs")
+      .update({ status: "completed", result_summary: summary, error_message: null })
+      .eq("id", jobId);
+    if (finishError) throw finishError;
+
+    return response({
+      success: true,
+      job_id: jobId,
+      source_scope: scope,
+      page,
+      page_size: 100,
+      max_results_per_request: 20,
+      queries_per_platform: 5,
+      found: foundCount,
+      saved: savedCount,
+      duplicates_skipped: duplicateCount,
+      source_counts: sourceCounts,
+      search_requests: requests,
+      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches and exact-phrase match. It is not a truth/confidence score.",
+      pagination: {
+        method: "best_effort_query_variation_and_same_query_url_exclusion",
+        guaranteed_offset: false,
+        note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
+      },
+      summary,
+      limitations: "Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
+      providers: ["Tavily"],
+    });
+  } catch (error) {
+    console.error("NEXUS search error:", error);
+    const message = error instanceof Error ? error.message : "Unexpected error";
+
+    if (supabase && jobId) {
+      try {
+        await supabase
+          .from("osint_jobs")
+          .update({ status: "failed", error_message: message.slice(0, 1000) })
+          .eq("id", jobId);
+      } catch (updateFailure) {
+        console.error("Could not mark job failed:", updateFailure);
+      }
+    }
+
+    return response({ error: message }, 500);
+  }
+});
