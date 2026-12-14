@@ -20,6 +20,9 @@ type RankedResult = TavilyResult & {
   quality_score: number;
   matched_terms: string[];
   relevance_reason: string;
+  geo_score: number;
+  geo_city: string | null;
+  geo_reason: string;
   public_identity: {
     platform: Platform;
     handle: string | null;
@@ -68,6 +71,103 @@ function getTerms(value: string): string[] {
       .split(" ")
       .filter((term) => term.length >= 2 && !STOP_WORDS.has(term)),
   )).slice(0, 24);
+}
+
+
+// Geographic guardrail for public business/entity pages.
+// This is a conservative built-in city dictionary; it does not infer a person's location.
+const CITY_ALIASES: Record<string, string[]> = {
+  "شهر قدس": ["شهر قدس", "شهرقدس", "shahr e qods", "shahr-e-qods", "qods city", "ghods city"],
+  "تهران": ["تهران", "tehran"],
+  "مشهد": ["مشهد", "mashhad"],
+  "کرج": ["کرج", "karaj"],
+  "شهریار": ["شهریار", "shahriar"],
+  "ملارد": ["ملارد", "malard"],
+  "اندیشه": ["اندیشه", "andisheh"],
+  "اصفهان": ["اصفهان", "isfahan", "esfahan"],
+  "تبریز": ["تبریز", "tabriz"],
+  "شیراز": ["شیراز", "shiraz"],
+  "قم": ["قم", "qom"],
+  "اهواز": ["اهواز", "ahvaz"],
+  "رشت": ["رشت", "rasht"],
+  "اراک": ["اراک", "arak"],
+  "یزد": ["یزد", "yazd"],
+  "ساری": ["ساری", "sari"],
+  "قزوین": ["قزوین", "qazvin"],
+  "همدان": ["همدان", "hamedan"],
+  "زنجان": ["زنجان", "zanjan"],
+  "کرمان": ["کرمان", "kerman"],
+  "بندرعباس": ["بندرعباس", "bandar abbas"],
+  "بوشهر": ["بوشهر", "bushehr"],
+  "اردبیل": ["اردبیل", "ardabil"],
+  "گرگان": ["گرگان", "gorgan"],
+  "سنندج": ["سنندج", "sanandaj"],
+  "خرم آباد": ["خرم آباد", "خرم‌آباد", "khorramabad"],
+  "بیرجند": ["بیرجند", "birjand"],
+  "کاشان": ["کاشان", "kashan"],
+  "نیشابور": ["نیشابور", "neyshabur"],
+  "دزفول": ["دزفول", "dezful"],
+  "آمل": ["آمل", "amol"],
+  "بابل": ["بابل", "babol"],
+  "پاکدشت": ["پاکدشت", "pakdasht"],
+  "رباط کریم": ["رباط کریم", "robat karim"],
+  "قدس": ["شهر قدس", "شهرقدس", "qods city", "ghods city"],
+};
+
+function normalizedContains(haystack: string, needle: string): boolean {
+  const h = ` ${normalizeText(haystack)} `;
+  const n = ` ${normalizeText(needle)} `;
+  return h.includes(n);
+}
+
+function detectGeoContext(query: string): { city: string | null; aliases: string[]; province: string | null } {
+  const q = normalizeText(query);
+  // Prefer the specific "شهر قدس" entity over the shorter alias "قدس".
+  const ordered = Object.entries(CITY_ALIASES).sort((a, b) => b[0].length - a[0].length);
+  for (const [city, aliases] of ordered) {
+    if (aliases.some(alias => normalizedContains(q, alias))) {
+      return { city, aliases, province: city === "شهر قدس" ? "تهران" : null };
+    }
+  }
+  return { city: null, aliases: [], province: null };
+}
+
+function detectMentionedCities(text: string): string[] {
+  const found: string[] = [];
+  for (const [city, aliases] of Object.entries(CITY_ALIASES)) {
+    if (city === "قدس") continue;
+    if (aliases.some(alias => normalizedContains(text, alias))) found.push(city);
+  }
+  return Array.from(new Set(found));
+}
+
+function geoAssessment(query: string, title: string, content: string): {
+  city: string | null;
+  score: number;
+  mismatch: boolean;
+  reason: string;
+} {
+  const geo = detectGeoContext(query);
+  if (!geo.city) return { city: null, score: 50, mismatch: false, reason: "محدوده مکانی در درخواست مشخص نشده است" };
+
+  const titleCities = detectMentionedCities(title);
+  const allCities = detectMentionedCities(`${title} ${content}`);
+  const targetMatch = geo.aliases.some(alias =>
+    normalizedContains(title, alias) || normalizedContains(content, alias)
+  );
+  const otherCities = allCities.filter(city => city !== geo.city && !(geo.city === "شهر قدس" && city === "تهران"));
+  const titleOtherCities = titleCities.filter(city => city !== geo.city && !(geo.city === "شهر قدس" && city === "تهران"));
+
+  if (targetMatch) {
+    return { city: geo.city, score: 100, mismatch: false, reason: `نشانه مکانی منطبق با ${geo.city}` };
+  }
+  if (titleOtherCities.length) {
+    return { city: geo.city, score: 0, mismatch: true, reason: `عنوان نتیجه به شهر دیگری اشاره می‌کند: ${titleOtherCities.join("، ")}` };
+  }
+  if (otherCities.length) {
+    return { city: geo.city, score: 15, mismatch: true, reason: `متن نتیجه به شهر دیگری اشاره می‌کند: ${otherCities.join("، ")}` };
+  }
+  return { city: geo.city, score: 35, mismatch: false, reason: `محدوده ${geo.city} در منبع به‌طور مستقیم تأیید نشد` };
 }
 
 function normalizeUrl(rawUrl: string): string | null {
@@ -156,12 +256,14 @@ function buildQueryPlan(query: string, platform: Platform, page: number): string
   const midpoint = Math.max(2, Math.ceil(terms.length / 2));
   const firstHalf = terms.slice(0, midpoint).join(" ");
   const secondHalf = terms.slice(midpoint).join(" ");
+  const geo = detectGeoContext(query);
+  const geoSuffix = geo.city ? ` "${geo.city}"${geo.province ? ` "${geo.province}"` : ""}` : "";
   const candidates = [
-    base,
-    `"${base}"`,
-    compact ? `${base} ${compact}` : base,
-    firstHalf ? `${firstHalf} ${base}` : base,
-    secondHalf ? `${base} ${secondHalf}` : base,
+    `${base}${geoSuffix}`,
+    `"${base}"${geoSuffix}`,
+    compact ? `${base} ${compact}${geoSuffix}` : `${base}${geoSuffix}`,
+    firstHalf ? `${firstHalf} ${base}${geoSuffix}` : `${base}${geoSuffix}`,
+    secondHalf ? `${base} ${secondHalf}${geoSuffix}` : `${base}${geoSuffix}`,
   ];
   return Array.from(new Set(candidates.map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean))).slice(0, 5);
 }
@@ -198,13 +300,17 @@ function scoreResult(
   const normalizedQuery = normalizeText(query);
   const exactPhraseMatch = normalizedQuery.length >= 5 && combined.includes(normalizedQuery);
 
-  const qualityScore = Math.round(Math.min(
+  const baseScore = Math.min(
     1,
     (tavilyScore * 0.45) +
       (termCoverage * 0.35) +
       (titleCoverage * 0.15) +
       (exactPhraseMatch ? 0.05 : 0),
-  ) * 100);
+  );
+  const geo = geoAssessment(query, title, content);
+  const hasGeoTarget = Boolean(detectGeoContext(query).city);
+  const qualityScore = Math.round((baseScore * (hasGeoTarget ? 0.80 : 1)) +
+    (hasGeoTarget ? (geo.score / 100) * 0.20 : 0));
 
   const reasons: string[] = [];
   if (tavilyScore > 0) reasons.push("امتیاز ارتباط موتور جست‌وجو");
@@ -218,9 +324,11 @@ function scoreResult(
     normalized_url: normalizedUrl,
     quality_score: qualityScore,
     matched_terms: matchedTerms,
-    relevance_reason: reasons.length
-      ? reasons.join("؛ ")
-      : "ارتباط صرفاً بر اساس رتبه موتور جست‌وجو؛ نیازمند بررسی انسانی",
+    relevance_reason: [...reasons, ...(hasGeoTarget ? [geo.reason] : [])].join("؛ ") ||
+      "ارتباط صرفاً بر اساس رتبه موتور جست‌وجو؛ نیازمند بررسی انسانی",
+    geo_score: geo.score,
+    geo_city: geo.city,
+    geo_reason: geo.reason,
     public_identity: extractPublicIdentity(String(item.url), platform),
   };
 }
@@ -341,6 +449,8 @@ Deno.serve(async (req: Request) => {
         for (const rawItem of (Array.isArray(data.results) ? data.results : []) as TavilyResult[]) {
           const ranked = scoreResult(query, queryTerms, rawItem, target.platform);
           if (!ranked) continue;
+          // Strongly reject a result whose title explicitly points to a different city.
+          if (ranked.geo_city && ranked.geo_score === 0) continue;
           try {
             const parsed = new URL(ranked.normalized_url);
             const host = parsed.hostname.toLowerCase();
@@ -468,12 +578,15 @@ Deno.serve(async (req: Request) => {
           public_identity: item.public_identity,
           relevance_score: Number(item.score) || null,
           nexus_quality_score: item.quality_score,
+          geo_city: item.geo_city,
+          geo_score: item.geo_score,
+          geo_reason: item.geo_reason,
           matched_terms: item.matched_terms,
           relevance_reason: item.relevance_reason,
           date_source: publishedAt ? "Tavily supplied date" : null,
-          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS local relevance ranking",
+          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical and geographic relevance ranking",
           public_index_only: true,
-          ranking_version: "nexus-relevance-v3",
+          ranking_version: "nexus-relevance-v4-geo",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -511,14 +624,14 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches and exact-phrase match. It is not a truth/confidence score.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches, exact phrase and geographic match when a supported city is detected. It is not a truth/confidence score.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
+      limitations: "Geographic matching uses a conservative built-in city alias list. Results mentioning a different city are demoted or, when the title clearly names another city, excluded; sources without explicit location evidence remain lower-confidence rather than being assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
       providers: ["Tavily"],
     });
   } catch (error) {
