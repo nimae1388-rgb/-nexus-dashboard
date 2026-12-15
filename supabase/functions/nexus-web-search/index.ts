@@ -74,45 +74,41 @@ function getTerms(value: string): string[] {
 }
 
 
-// Geographic guardrail for public business/entity pages.
-// This is a conservative built-in city dictionary; it does not infer a person's location.
-const CITY_ALIASES: Record<string, string[]> = {
-  "شهر قدس": ["شهر قدس", "شهرقدس", "shahr e qods", "shahr-e-qods", "qods city", "ghods city"],
-  "تهران": ["تهران", "tehran"],
-  "مشهد": ["مشهد", "mashhad"],
-  "کرج": ["کرج", "karaj"],
-  "شهریار": ["شهریار", "shahriar"],
-  "ملارد": ["ملارد", "malard"],
-  "اندیشه": ["اندیشه", "andisheh"],
-  "اصفهان": ["اصفهان", "isfahan", "esfahan"],
-  "تبریز": ["تبریز", "tabriz"],
-  "شیراز": ["شیراز", "shiraz"],
-  "قم": ["قم", "qom"],
-  "اهواز": ["اهواز", "ahvaz"],
-  "رشت": ["رشت", "rasht"],
-  "اراک": ["اراک", "arak"],
-  "یزد": ["یزد", "yazd"],
-  "ساری": ["ساری", "sari"],
-  "قزوین": ["قزوین", "qazvin"],
-  "همدان": ["همدان", "hamedan"],
-  "زنجان": ["زنجان", "zanjan"],
-  "کرمان": ["کرمان", "kerman"],
-  "بندرعباس": ["بندرعباس", "bandar abbas"],
-  "بوشهر": ["بوشهر", "bushehr"],
-  "اردبیل": ["اردبیل", "ardabil"],
-  "گرگان": ["گرگان", "gorgan"],
-  "سنندج": ["سنندج", "sanandaj"],
-  "خرم آباد": ["خرم آباد", "خرم‌آباد", "khorramabad"],
-  "بیرجند": ["بیرجند", "birjand"],
-  "کاشان": ["کاشان", "kashan"],
-  "نیشابور": ["نیشابور", "neyshabur"],
-  "دزفول": ["دزفول", "dezful"],
-  "آمل": ["آمل", "amol"],
-  "بابل": ["بابل", "babol"],
-  "پاکدشت": ["پاکدشت", "pakdasht"],
-  "رباط کریم": ["رباط کریم", "robat karim"],
-  "قدس": ["شهر قدس", "شهرقدس", "qods city", "ghods city"],
-};
+// Generic geographic relevance checks. No fixed city blacklist/dictionary is used.
+// A place-name mention is not treated as proof that a page belongs to that place.
+type GeoContext = { place: string | null; aliases: string[]; kind: string | null };
+
+function cleanPlace(value: string): string {
+  const words = normalizeText(value)
+    .replace(/^(?:شهرستان|شهر|محله|منطقه|استان)\s+/, "")
+    .replace(/^(?:city|county|district|neighborhood|province)\s+/, "")
+    .split(" ").filter(Boolean);
+  const categoryWords = new Set(["باشگاه", "پیج", "پیجها", "صفحه", "صفحات", "فروشگاه", "شرکت", "اداره", "دانشگاه", "سازمان", "مراکز", "های", "ها"]);
+  while (words.length > 1 && (STOP_WORDS.has(words[words.length - 1]) || categoryWords.has(words[words.length - 1]))) words.pop();
+  return words.slice(0, 2).join(" ").trim();
+}
+
+function detectGeoContext(query: string): GeoContext {
+  const q = normalizeText(query);
+  // Recognize explicit locality labels, including joined forms such as «شهرقدس».
+  const patterns: Array<{ kind: string; regex: RegExp }> = [
+    { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
+    { kind: "شهر", regex: /شهر\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
+    { kind: "محله", regex: /محله\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
+    { kind: "منطقه", regex: /منطقه\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
+    { kind: "استان", regex: /استان\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
+    { kind: "city", regex: /\b(?:city|county|district|neighborhood|province)\s+([a-z]+(?:\s+[a-z]+)?)/i },
+  ];
+  for (const entry of patterns) {
+    const match = q.match(entry.regex);
+    if (!match?.[1]) continue;
+    const place = cleanPlace(match[1]);
+    if (place.length < 2 || STOP_WORDS.has(place)) continue;
+    const aliases = Array.from(new Set([place, `${entry.kind} ${place}`.trim(), `${entry.kind}${place}`]));
+    return { place, aliases, kind: entry.kind };
+  }
+  return { place: null, aliases: [], kind: null };
+}
 
 function normalizedContains(haystack: string, needle: string): boolean {
   const h = ` ${normalizeText(haystack)} `;
@@ -120,25 +116,37 @@ function normalizedContains(haystack: string, needle: string): boolean {
   return h.includes(n);
 }
 
-function detectGeoContext(query: string): { city: string | null; aliases: string[]; province: string | null } {
-  const q = normalizeText(query);
-  // Prefer the specific "شهر قدس" entity over the shorter alias "قدس".
-  const ordered = Object.entries(CITY_ALIASES).sort((a, b) => b[0].length - a[0].length);
-  for (const [city, aliases] of ordered) {
-    if (aliases.some(alias => normalizedContains(q, alias))) {
-      return { city, aliases, province: city === "شهر قدس" ? "تهران" : null };
+function explicitPlaceMentions(text: string): string[] {
+  const normalized = normalizeText(text);
+  const patterns = [
+    /(?:شهرستان|شهر|محله|منطقه|استان)\s*([\p{L}]+(?:\s+[\p{L}]+)?)/gu,
+    /\b(?:city|county|district|neighborhood|province)\s+([a-z]+(?:\s+[a-z]+)?)/giu,
+  ];
+  const found: string[] = [];
+  for (const pattern of patterns) {
+    for (const match of normalized.matchAll(pattern)) {
+      const place = cleanPlace(match[1] || "");
+      if (place.length >= 2 && !STOP_WORDS.has(place)) found.push(place);
     }
   }
-  return { city: null, aliases: [], province: null };
+  return Array.from(new Set(found));
 }
 
-function detectMentionedCities(text: string): string[] {
-  const found: string[] = [];
-  for (const [city, aliases] of Object.entries(CITY_ALIASES)) {
-    if (city === "قدس") continue;
-    if (aliases.some(alias => normalizedContains(text, alias))) found.push(city);
+function hasLocationCue(text: string, aliases: string[]): boolean {
+  const normalized = normalizeText(text);
+  const cues = [
+    "آدرس", "نشانی", "مستقر", "واقع در", "شعبه", "دفتر", "located", "address", "based in", "branch", "office",
+  ].map(normalizeText);
+  for (const alias of aliases) {
+    const place = normalizeText(alias);
+    const placeIndex = normalized.indexOf(place);
+    if (placeIndex < 0) continue;
+    for (const cue of cues) {
+      const cueIndex = normalized.indexOf(cue);
+      if (cueIndex >= 0 && Math.abs(placeIndex - cueIndex) <= 85) return true;
+    }
   }
-  return Array.from(new Set(found));
+  return false;
 }
 
 function geoAssessment(query: string, title: string, content: string): {
@@ -148,26 +156,41 @@ function geoAssessment(query: string, title: string, content: string): {
   reason: string;
 } {
   const geo = detectGeoContext(query);
-  if (!geo.city) return { city: null, score: 50, mismatch: false, reason: "محدوده مکانی در درخواست مشخص نشده است" };
+  if (!geo.place) return { city: null, score: 50, mismatch: false, reason: "محدوده مکانی مشخصی از عبارت جست‌وجو استخراج نشد" };
 
-  const titleCities = detectMentionedCities(title);
-  const allCities = detectMentionedCities(`${title} ${content}`);
-  const targetMatch = geo.aliases.some(alias =>
-    normalizedContains(title, alias) || normalizedContains(content, alias)
+  const titleMatch = geo.aliases.some(alias => normalizedContains(title, alias));
+  const contentMatch = geo.aliases.some(alias => normalizedContains(content, alias));
+  const titleLocationCue = hasLocationCue(title, geo.aliases);
+  const contentLocationCue = hasLocationCue(content, geo.aliases);
+  const explicitPlaces = explicitPlaceMentions(`${title} ${content}`);
+  const conflictingPlaces = explicitPlaces.filter(place =>
+    !geo.aliases.some(alias => normalizedContains(place, alias) || normalizedContains(alias, place))
   );
-  const otherCities = allCities.filter(city => city !== geo.city && !(geo.city === "شهر قدس" && city === "تهران"));
-  const titleOtherCities = titleCities.filter(city => city !== geo.city && !(geo.city === "شهر قدس" && city === "تهران"));
+  const targetIsExplicitlyLocated = titleLocationCue || contentLocationCue;
 
-  if (targetMatch) {
-    return { city: geo.city, score: 100, mismatch: false, reason: `نشانه مکانی منطبق با ${geo.city}` };
+  // An explicit different locality in a location field outweighs a casual mention
+  // of the requested place elsewhere (e.g. hashtags, SEO text or a news reference).
+  if (conflictingPlaces.length && !targetIsExplicitlyLocated) {
+    return {
+      city: geo.place,
+      score: 0,
+      mismatch: true,
+      reason: `نشانه مکانی صریح دیگری دیده شد: ${conflictingPlaces.slice(0, 3).join("، ")}`,
+    };
   }
-  if (titleOtherCities.length) {
-    return { city: geo.city, score: 0, mismatch: true, reason: `عنوان نتیجه به شهر دیگری اشاره می‌کند: ${titleOtherCities.join("، ")}` };
+  if (targetIsExplicitlyLocated) {
+    return { city: geo.place, score: 95, mismatch: false, reason: `نشانه مکانی نزدیک به عبارت آدرس/موقعیت برای ${geo.place}` };
   }
-  if (otherCities.length) {
-    return { city: geo.city, score: 15, mismatch: true, reason: `متن نتیجه به شهر دیگری اشاره می‌کند: ${otherCities.join("، ")}` };
+  if (titleMatch) {
+    return { city: geo.place, score: 60, mismatch: false, reason: `نام ${geo.place} در عنوان دیده شد؛ تعلق مکانی هنوز قطعی نیست` };
   }
-  return { city: geo.city, score: 35, mismatch: false, reason: `محدوده ${geo.city} در منبع به‌طور مستقیم تأیید نشد` };
+  if (contentMatch) {
+    return { city: geo.place, score: 30, mismatch: false, reason: `نام ${geo.place} فقط در متن نتیجه دیده شد؛ ممکن است اشاره غیرمکانی باشد` };
+  }
+  if (conflictingPlaces.length) {
+    return { city: geo.place, score: 5, mismatch: true, reason: `محدوده درخواستی تأیید نشد و نشانه مکانی دیگری دیده شد: ${conflictingPlaces.slice(0, 3).join("، ")}` };
+  }
+  return { city: geo.place, score: 20, mismatch: false, reason: `مدرک مکانی کافی برای ${geo.place} در عنوان یا متن نتیجه وجود ندارد` };
 }
 
 function normalizeUrl(rawUrl: string): string | null {
@@ -257,7 +280,7 @@ function buildQueryPlan(query: string, platform: Platform, page: number): string
   const firstHalf = terms.slice(0, midpoint).join(" ");
   const secondHalf = terms.slice(midpoint).join(" ");
   const geo = detectGeoContext(query);
-  const geoSuffix = geo.city ? ` "${geo.city}"${geo.province ? ` "${geo.province}"` : ""}` : "";
+  const geoSuffix = geo.place ? ` "${geo.place}"` : "";
   const candidates = [
     `${base}${geoSuffix}`,
     `"${base}"${geoSuffix}`,
@@ -308,9 +331,9 @@ function scoreResult(
       (exactPhraseMatch ? 0.05 : 0),
   );
   const geo = geoAssessment(query, title, content);
-  const hasGeoTarget = Boolean(detectGeoContext(query).city);
-  const qualityScore = Math.round((baseScore * (hasGeoTarget ? 0.80 : 1)) +
-    (hasGeoTarget ? (geo.score / 100) * 0.20 : 0));
+  const hasGeoTarget = Boolean(detectGeoContext(query).place);
+  const qualityScore = Math.round((baseScore * (hasGeoTarget ? 0.65 : 1)) +
+    (hasGeoTarget ? (geo.score / 100) * 0.35 : 0));
 
   const reasons: string[] = [];
   if (tavilyScore > 0) reasons.push("امتیاز ارتباط موتور جست‌وجو");
@@ -584,9 +607,9 @@ Deno.serve(async (req: Request) => {
           matched_terms: item.matched_terms,
           relevance_reason: item.relevance_reason,
           date_source: publishedAt ? "Tavily supplied date" : null,
-          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical and geographic relevance ranking",
+          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical relevance and generic location-evidence ranking",
           public_index_only: true,
-          ranking_version: "nexus-relevance-v4-geo",
+          ranking_version: "nexus-relevance-v5-generic-geo",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -624,14 +647,14 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches, exact phrase and geographic match when a supported city is detected. It is not a truth/confidence score.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches, exact phrase and generic location evidence when a locality can be extracted from the query. It is not a truth/confidence score.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Geographic matching uses a conservative built-in city alias list. Results mentioning a different city are demoted or, when the title clearly names another city, excluded; sources without explicit location evidence remain lower-confidence rather than being assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
+      limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district or province) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
       providers: ["Tavily"],
     });
   } catch (error) {
