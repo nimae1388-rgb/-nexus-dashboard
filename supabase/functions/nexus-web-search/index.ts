@@ -383,19 +383,10 @@ Deno.serve(async (req: Request) => {
       }, 500);
     }
 
-    const authHeader = req.headers.get("Authorization");
-    if (!authHeader?.startsWith("Bearer ")) {
-      return response({ error: "Authentication required" }, 401);
-    }
-
-    const token = authHeader.slice(7);
+    // Public-link mode: use the Supabase publishable/anon key and enforce access through RLS.
     supabase = createClient(supabaseUrl, publishableKey, {
-      global: { headers: { Authorization: `Bearer ${token}` } },
       auth: { persistSession: false, autoRefreshToken: false },
     });
-
-    const { data: userData, error: authError } = await supabase.auth.getUser(token);
-    if (authError || !userData.user) return response({ error: "Invalid user session" }, 401);
 
     const body = await req.json();
     jobId = body.job_id;
@@ -613,7 +604,7 @@ Deno.serve(async (req: Request) => {
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
-        created_by: userData.user.id,
+        created_by: null,
       });
 
       if (insertError) {
