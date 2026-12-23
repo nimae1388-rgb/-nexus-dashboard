@@ -90,6 +90,21 @@ function cleanPlace(value: string): string {
 
 function detectGeoContext(query: string): GeoContext {
   const q = normalizeText(query);
+  // Recognize broad urban sectors such as «غرب تهران» and «شمال استان تهران».
+  // This is phrase-based and does not depend on a fixed city dictionary.
+  const regionalMatch = q.match(/(?:^|\s)(غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?([\p{L}]+)/u);
+  if (regionalMatch?.[1] && regionalMatch?.[2]) {
+    const direction = regionalMatch[1];
+    const locality = regionalMatch[2];
+    const place = `${direction} ${locality}`;
+    const aliases = Array.from(new Set([place, `${direction} استان ${locality}`]));
+    return { place, aliases, kind: "محدوده شهری" };
+  }
+  const englishRegionalMatch = q.match(/\b(west|east|north|south|central)\s+([a-z]+)/i);
+  if (englishRegionalMatch?.[1] && englishRegionalMatch?.[2]) {
+    const place = `${englishRegionalMatch[1].toLowerCase()} ${englishRegionalMatch[2].toLowerCase()}`;
+    return { place, aliases: [place], kind: "urban sector" };
+  }
   // Recognize explicit locality labels, including joined forms such as «شهرقدس».
   const patterns: Array<{ kind: string; regex: RegExp }> = [
     { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+)/u },
@@ -119,11 +134,17 @@ function normalizedContains(haystack: string, needle: string): boolean {
 function explicitPlaceMentions(text: string): string[] {
   const normalized = normalizeText(text);
   const patterns = [
+    /(?:غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?([\p{L}]+)/gu,
     /(?:شهرستان|شهر|محله|منطقه|استان)\s*([\p{L}]+)/gu,
     /(?:مستقر\s+در|واقع\s+در|قرار\s+دارد\s+در|located\s+in|based\s+in|branch\s+in|office\s+in)\s+([\p{L}]+)/giu,
     /\b(?:city|county|district|neighborhood|province)\s+([a-z]+)/giu,
   ];
   const found: string[] = [];
+  // Preserve the directional qualifier: «شرق تهران» must not be reduced to «تهران».
+  for (const match of normalized.matchAll(/((?:غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?[\p{L}]+)/gu)) {
+    const place = cleanPlace(match[1] || "");
+    if (place.length >= 2 && !STOP_WORDS.has(place)) found.push(place);
+  }
   for (const pattern of patterns) {
     for (const match of normalized.matchAll(pattern)) {
       const place = cleanPlace(match[1] || "");
@@ -320,12 +341,64 @@ function detectQueryIntent(query: string): QueryIntent {
 }
 
 function assessIntent(intent: QueryIntent, title: string, content: string, platform: Platform): { score: number; reason: string } {
-  const text = normalizeText(`${title} ${content}`);
+  const normalizedTitle = normalizeText(title);
+  const normalizedContent = normalizeText(content);
+  const text = `${normalizedTitle} ${normalizedContent}`;
   if (intent === "none") return { score: 60, reason: "نوع موجودیت مشخصی در عبارت جست‌وجو تعیین نشده" };
 
-  const signals: Record<Exclude<QueryIntent, "none">, string[]> = {
+  // Person searches need evidence of an actual individual and their professional work,
+  // not merely pages that discuss experts, advertise courses or list vacancies.
+  if (intent === "person") {
+    const identitySignals = [
+      "linkedin", "github", "researchgate", "orcid", "رزومه", "پروفایل شخصی",
+      "درباره من", "سوابق کاری", "تجربه کاری", "نمونه کار", "نمونهکار", "پروژه های من",
+      "پروژههای من", "مقالات من", "انتشارات", "portfolio", "personal website",
+    ];
+    const roleSignals = [
+      "متخصص", "مهندس", "پژوهشگر", "محقق", "توسعه دهنده", "برنامه نویس",
+      "دانشمند داده", "تحلیلگر داده", "مدیر فنی", "استاد", "عضو هیئت علمی",
+      "ai engineer", "machine learning engineer", "data scientist", "researcher",
+      "developer", "computer vision", "deep learning", "nlp",
+    ];
+    const workSignals = [
+      "پروژه", "مقاله علمی", "مقاله پژوهشی", "انتشار مقاله", "تالیف", "تألیف",
+      "سوابق پژوهشی", "تجربه حرفه ای", "مهارت های فنی", "مهارتهای فنی",
+      "github.com", "linkedin.com", "researchgate.net", "orcid.org",
+    ];
+    const distractorSignals = [
+      "دوره آموزشی", "ثبت نام دوره", "آموزشگاه", "کلاس آموزشی", "آموزش هوش مصنوعی",
+      "آگهی استخدام", "فرصت شغلی", "استخدام فوری", "ارسال رزومه برای استخدام",
+      "کاریابی", "حقوق و مزایا", "شرح وظایف", "نیروی مورد نیاز", "کارآموزی",
+      "فهرست شرکت", "شرکت های برتر", "نمایشگاه", "همایش", "وبینار", "کنفرانس",
+      "اخبار", "خبرگزاری", "رویداد", "ثبت نام کارگاه",
+    ];
+    const identityTitle = identitySignals.filter(term => normalizedContains(normalizedTitle, term)).length;
+    const identityBody = identitySignals.filter(term => normalizedContains(normalizedContent, term)).length;
+    const roleTitle = roleSignals.filter(term => normalizedContains(normalizedTitle, term)).length;
+    const roleBody = roleSignals.filter(term => normalizedContains(normalizedContent, term)).length;
+    const workBody = workSignals.filter(term => normalizedContains(normalizedContent, term)).length;
+    const distractorTitle = distractorSignals.filter(term => normalizedContains(normalizedTitle, term)).length;
+    const distractorBody = distractorSignals.filter(term => normalizedContains(normalizedContent, term)).length;
+
+    let score = 20;
+    if (identityTitle > 0) score += 32;
+    else if (identityBody > 0) score += 18;
+    if (roleTitle > 0) score += 25;
+    else if (roleBody > 0) score += 15;
+    if (workBody > 0) score += Math.min(15, workBody * 5);
+    // Search-result titles are stronger evidence of page purpose than incidental body mentions.
+    score -= Math.min(65, distractorTitle * 28 + distractorBody * 9);
+    if (platform !== "web" && (identityTitle > 0 || roleTitle > 0)) score += 5;
+    score = Math.max(0, Math.min(100, score));
+
+    let reason = `نشانه‌های هویت حرفه‌ای فرد: ${score}/100`;
+    if (distractorTitle || distractorBody) reason += `؛ ${distractorTitle + distractorBody} نشانه محتوای حاشیه‌ای مانند آگهی/آموزش/رویداد`;
+    if (!identityTitle && !identityBody) reason += "؛ نشانه مستقل پروفایل فردی ضعیف است";
+    return { score, reason };
+  }
+
+  const signals: Record<Exclude<QueryIntent, "none" | "person">, string[]> = {
     company: ["شرکت", "کسب و کار", "استارتاپ", "کارخانه", "محصول", "خدمات", "تولید", "توسعه", "تیم فنی", "درباره ما", "تماس با ما", "شماره ثبت", "مسئولیت محدود", "سهامی"],
-    person: ["رزومه", "متخصص", "مهندس", "پژوهشگر", "مدیرعامل", "سوابق کاری", "تجربه کاری", "استاد", "پروفایل شخصی", "linkedin"],
     organization: ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "مرکز", "دبیرخانه"],
     gym: ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "مربی", "عضویت", "سانس تمرین", "تجهیزات ورزشی"],
     education: ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "ثبت نام", "سرفصل", "مدرس", "کلاس"],
@@ -333,17 +406,16 @@ function assessIntent(intent: QueryIntent, title: string, content: string, platf
     social_page: ["instagram.com", "t.me", "کانال", "پیج", "صفحه رسمی", "دنبال کنید", "پست", "استوری"],
   };
   const matches = signals[intent].filter((term) => normalizedContains(text, term)).length;
-  const explicit = signals[intent].slice(0, 7).some((term) => normalizedContains(title, term));
+  const explicit = signals[intent].slice(0, 7).some((term) => normalizedContains(normalizedTitle, term));
   const distractors: Record<string, string[]> = {
     company: ["خبر", "اخبار", "نمایشگاه", "همایش", "وبینار", "دوره آموزشی", "آموزشگاه", "استخدام", "آگهی استخدام"],
-    person: ["فهرست شرکت", "شرکت های برتر", "نمایشگاه", "رویداد"],
     organization: ["خبر", "آگهی", "دوره آموزشی"],
     gym: ["خبر", "مقاله", "دوره آموزشی", "آموزشگاه"],
     education: ["خبر", "نمایشگاه", "استخدام"],
     event: ["شرکت", "محصول", "خدمات"],
     social_page: [],
   };
-  const distractorMatches = distractors[intent].filter((term) => normalizedContains(title, term)).length;
+  const distractorMatches = distractors[intent].filter((term) => normalizedContains(normalizedTitle, term)).length;
   let score = matches === 0 ? 25 : Math.min(95, 35 + matches * 12);
   if (explicit) score = Math.max(score, 82);
   if (distractorMatches && matches < 3) score = Math.max(5, score - distractorMatches * 24);
@@ -668,7 +740,7 @@ Deno.serve(async (req: Request) => {
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical relevance and generic location-evidence ranking",
           public_index_only: true,
-          ranking_version: "nexus-relevance-v6-intent-token-geo",
+          ranking_version: "nexus-relevance-v7-person-profile-regional-geo",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -706,14 +778,14 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary keyword coverage, title coverage, exact phrase, requested entity-type signals and generic location evidence when a locality can be extracted. It is not a truth/confidence score.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary keyword coverage, title coverage, exact phrase, requested entity-type signals (including individual-profile evidence for person searches) and generic location evidence including broad urban sectors. It is not a truth/confidence score.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district or province) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
+      limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district, province and broad urban sectors such as west/east/north/south/central) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance, not factual accuracy.",
       providers: ["Tavily"],
     });
   } catch (error) {
