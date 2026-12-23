@@ -23,6 +23,7 @@ type RankedResult = TavilyResult & {
   geo_score: number;
   geo_city: string | null;
   geo_reason: string;
+  evidence_assessment?: { source_kind: string; evidence_level: string; signals: string[]; mismatches: string[]; entity_score: number };
   public_identity: {
     platform: Platform;
     handle: string | null;
@@ -172,6 +173,25 @@ function hasLocationCue(text: string, aliases: string[]): boolean {
   return false;
 }
 
+// A direct preposition immediately before the requested locality is useful
+// location evidence ("فعال در غرب تهران"), unlike a distant casual mention.
+function hasDirectPlaceRelation(text: string, aliases: string[]): boolean {
+  const normalized = normalizeText(text);
+  const relationAtEnd = /(?:^|\s)(?:در|از|نزدیک|حوالی|اطراف|داخل|located in|based in|near|around)\s*$/u;
+  for (const alias of aliases) {
+    const place = normalizeText(alias);
+    let from = 0;
+    while (true) {
+      const index = normalized.indexOf(place, from);
+      if (index < 0) break;
+      const before = normalized.slice(Math.max(0, index - 36), index);
+      if (relationAtEnd.test(before)) return true;
+      from = index + place.length;
+    }
+  }
+  return false;
+}
+
 function geoAssessment(query: string, title: string, content: string): {
   city: string | null;
   score: number;
@@ -186,10 +206,16 @@ function geoAssessment(query: string, title: string, content: string): {
   const titleLocationCue = hasLocationCue(title, geo.aliases);
   const contentLocationCue = hasLocationCue(content, geo.aliases);
   const explicitPlaces = explicitPlaceMentions(`${title} ${content}`);
-  const conflictingPlaces = explicitPlaces.filter(place =>
-    !geo.aliases.some(alias => normalizedContains(place, alias) || normalizedContains(alias, place))
-  );
-  const targetIsExplicitlyLocated = titleLocationCue || contentLocationCue;
+  const targetParts = normalizeText(geo.place).split(" ").filter(Boolean);
+  const parentLocality = targetParts.length > 1 ? targetParts[targetParts.length - 1] : null;
+  const conflictingPlaces = explicitPlaces.filter(place => {
+    // A broad parent-city mention ("تهران") does not contradict a requested
+    // sector ("غرب تهران"); it is simply less precise.
+    if (parentLocality && normalizeText(place) === parentLocality) return false;
+    return !geo.aliases.some(alias => normalizedContains(place, alias) || normalizedContains(alias, place));
+  });
+  const targetIsExplicitlyLocated = titleLocationCue || contentLocationCue ||
+    hasDirectPlaceRelation(title, geo.aliases) || hasDirectPlaceRelation(content, geo.aliases);
 
   // An explicit different locality in a location field outweighs a casual mention
   // of the requested place elsewhere (e.g. hashtags, SEO text or a news reference).
@@ -336,134 +362,187 @@ function hasAnyTerm(text: string, terms: string[]): boolean {
 // vacancy query must not be mistaken for a search for people who hold that job.
 function detectQueryIntent(query: string): QueryIntent {
   const q = normalizeText(query);
-  if (hasAnyTerm(q, ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "کاریابی", "ارسال رزومه", "job opening", "job vacancy", "hiring"])) return "job_listing";
-  if (hasAnyTerm(q, ["افراد شاغل", "کارکنان", "کارمندان", "پرسنل", "شاغلین", "شاغلان", "نیروی انسانی فعال", "کارکنان فعلی", "people working", "employees working"])) return "job_holder";
-  if (hasAnyTerm(q, ["فعالیت", "حوزه فعالیت", "زمینه فعالیت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
-  if (hasAnyTerm(q, ["شرکت", "شرکتها", "شرکتهای", "کسب و کار", "استارتاپ", "کارخانه", "تولیدکننده", "برند", "business", "company", "startup", "manufacturer"])) return "company";
+  // Detect explicit subtypes before broad entity words. "استخدام متخصصان" is
+  // a vacancy query; "متخصصان شاغل" is a person/job-holder query.
+  if (hasAnyTerm(q, ["آگهی استخدام", "فرصت شغلی", "فرصت های شغلی", "فرصتهای شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "کاریابی", "ارسال رزومه", "job opening", "job vacancy", "hiring"])) return "job_listing";
+  if (hasAnyTerm(q, ["افراد شاغل", "کارکنان", "کارمندان", "پرسنل", "شاغلین", "شاغلان", "نیروی انسانی فعال", "کارکنان فعلی", "people working", "employees working", "شاغل در"])) return "job_holder";
   if (hasAnyTerm(q, ["متخصص", "متخصصان", "پژوهشگر", "پژوهشگران", "مهندس", "مهندسان", "افراد", "اشخاص", "شخص", "مدیرعامل", "مدیران", "رزومه", "پروفایل فردی", "کارشناس", "کارشناسان", "person", "expert", "engineer", "researcher"])) return "person";
+  if (hasAnyTerm(q, ["حوزه فعالیت", "زمینه فعالیت", "فعالیت شرکت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
+  if (hasAnyTerm(q, ["شرکت", "شرکتها", "شرکتهای", "کسب و کار", "استارتاپ", "کارخانه", "تولیدکننده", "برند", "business", "company", "startup", "manufacturer"])) return "company";
   if (hasAnyTerm(q, ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "gym", "fitness club"])) return "gym";
-  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "مرکز", "اداره", "organization", "association", "institute"])) return "organization";
+  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "organization", "association", "institute"])) return "organization";
   if (hasAnyTerm(q, ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "کلاس آموزشی", "آموزش", "training", "course", "university", "school"])) return "education";
   if (hasAnyTerm(q, ["رویداد", "نمایشگاه", "همایش", "کنفرانس", "وبینار", "کارگاه", "سمینار", "event", "conference", "exhibition", "webinar"])) return "event";
   if (hasAnyTerm(q, ["پیج", "صفحه", "کانال", "اکانت", "پروفایل", "صفحه اینستاگرام", "کانال تلگرام", "instagram page", "telegram channel"])) return "social_page";
   if (hasAnyTerm(q, ["خدمات", "سرویس", "ارائه دهنده", "ارائه خدمات", "service provider", "services"])) return "service";
-  if (hasAnyTerm(q, ["مکان", "موقعیت", "آدرس", "نشانی", "محدوده", "نقاط", "locations", "places", "address"])) return "place";
+  if (hasAnyTerm(q, ["مکان", "موقعیت", "آدرس", "نشانی", "محدوده", "نقاط", "مراکز واقع در", "مراکز نزدیک", "مکان های", "locations", "places", "address", "place"])) return "place";
+  if (hasAnyTerm(q, ["فعالیت", "حوزه فعالیت", "زمینه فعالیت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
   return "none";
 }
 
-function assessIntent(intent: QueryIntent, title: string, content: string, platform: Platform): { score: number; reason: string } {
+type SourceKind = "job_ad" | "training" | "event" | "person_profile" | "company_page" | "directory" | "news" | "social_page" | "generic";
+type EvidenceAssessment = {
+  score: number;
+  reason: string;
+  source_kind: SourceKind;
+  evidence_level: "strong" | "moderate" | "weak" | "insufficient";
+  signals: string[];
+  mismatches: string[];
+};
+
+function assessIntent(intent: QueryIntent, title: string, content: string, platform: Platform): EvidenceAssessment {
   const t = normalizeText(title);
   const c = normalizeText(content);
   const text = `${t} ${c}`;
-  if (intent === "none") return { score: 60, reason: "نوع نتیجه در عبارت جست‌وجو به‌طور مشخص تعیین نشده" };
-
   const count = (terms: string[], source = text) => terms.filter(term => normalizedContains(source, term)).length;
   const titleCount = (terms: string[]) => count(terms, t);
   const bodyCount = (terms: string[]) => count(terms, c);
+  const has = (terms: string[], source = text) => terms.some(term => normalizedContains(source, term));
 
-  const hiring = ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "ارسال رزومه", "حقوق و مزایا", "شرح وظایف", "کاریابی", "job opening", "we are hiring"];
-  const training = ["دوره آموزشی", "ثبت نام دوره", "آموزشگاه", "کلاس آموزشی", "سرفصل دوره", "شهریه", "ثبت نام", "training course", "enroll now"];
-  const event = ["نمایشگاه", "همایش", "وبینار", "کنفرانس", "رویداد", "کارگاه", "ثبت نام رویداد", "exhibition", "conference", "webinar"];
-  const profile = ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "پروفایل شخصی", "نمونه کار", "نمونهکار", "portfolio", "linkedin", "github", "researchgate", "orcid"];
-  const roles = ["متخصص", "مهندس", "پژوهشگر", "محقق", "توسعه دهنده", "برنامه نویس", "کارشناس", "مدیر فنی", "استاد", "عضو هیئت علمی", "developer", "engineer", "researcher", "data scientist"];
-  const companyProof = ["درباره شرکت", "تماس با ما", "شماره ثبت", "مسئولیت محدود", "سهامی", "محصولات", "خط تولید", "کارخانه", "شرکت", "company", "about us", "our team", "our products"];
-  const organizationProof = ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "دبیرخانه", "اعضا", "هیئت مدیره", "organization", "association", "institute"];
+  const hiring = ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "ارسال رزومه", "حقوق و مزایا", "شرح وظایف", "کاریابی", "job opening", "job vacancy", "we are hiring", "apply now", "شرایط احراز"];
+  const training = ["دوره آموزشی", "ثبت نام دوره", "آموزشگاه", "کلاس آموزشی", "سرفصل دوره", "شهریه", "ثبت نام", "training course", "enroll now", "مدرک پایان دوره"];
+  const event = ["نمایشگاه", "همایش", "وبینار", "کنفرانس", "رویداد", "کارگاه", "ثبت نام رویداد", "exhibition", "conference", "webinar", "تاریخ برگزاری"];
+  const profile = ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "پروفایل شخصی", "نمونه کار", "نمونهکار", "portfolio", "linkedin", "github", "researchgate", "orcid", "مهارت های من"];
+  const roles = ["متخصص", "مهندس", "پژوهشگر", "محقق", "توسعه دهنده", "برنامه نویس", "کارشناس", "مدیر فنی", "استاد", "عضو هیئت علمی", "developer", "engineer", "researcher", "data scientist", "طراح", "تحلیلگر"];
+  const companyProof = ["درباره شرکت", "تماس با ما", "شماره ثبت", "مسئولیت محدود", "سهامی", "محصولات", "خط تولید", "کارخانه", "شرکت", "company", "about us", "our team", "our products", "تماس", "آدرس دفتر"];
+  const organizationProof = ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "دبیرخانه", "اعضا", "هیئت مدیره", "organization", "association", "institute", "اساسنامه"];
   const addressProof = ["آدرس", "نشانی", "مستقر در", "واقع در", "شعبه", "دفتر", "located in", "based in", "address", "branch", "office"];
-  const workProof = ["پروژه اجرا", "پروژه های اجرا شده", "پروژه های انجام شده", "نمونه پروژه", "سوابق اجرایی", "فعالیت های انجام شده", "خدمات ارائه شده", "محصول تولیدی", "محصولات تولیدی", "مشتریان", "قرارداد", "فعالیت می کند", "ارائه می دهد", "تجربه عملی", "implemented", "delivered", "portfolio", "case study"];
+  const workProof = ["پروژه اجرا شده", "پروژه های اجرا شده", "پروژه انجام شده", "نمونه پروژه", "سوابق اجرایی", "فعالیت های انجام شده", "خدمات ارائه شده", "محصول تولیدی", "مشتریان", "قرارداد اجرا", "پیاده سازی", "تحویل پروژه", "implemented", "delivered", "case study", "نمونه کار اجرایی"];
   const serviceProof = ["خدمات", "سرویس", "ارائه خدمات", "مشاوره", "پشتیبانی", "طراحی", "تولید", "تعمیر", "فروش", "service", "consulting", "support"];
+  const employedProof = ["شاغل در", "مشغول به کار در", "عضو تیم", "همکاری با", "کارشناس شرکت", "کار می کند در", "فعالیت حرفه ای در", "currently working", "works at", "employed by", "تجربه در شرکت"];
 
-  let score = 45;
-  let reason = "";
+  const signals: string[] = [];
+  const mismatches: string[] = [];
+  let sourceKind: SourceKind = "generic";
+  if (has(hiring) && (has(["ارسال رزومه", "apply now", "شرایط احراز", "حقوق و مزایا", "شرح وظایف"]) || titleCount(hiring) > 0)) sourceKind = "job_ad";
+  else if (has(event) && has(["تاریخ برگزاری", "محل برگزاری", "سخنران", "برگزار می شود", "همایش", "نمایشگاه"])) sourceKind = "event";
+  else if (has(training) && has(["سرفصل", "شهریه", "مدرس", "جلسه", "دوره آموزشی", "آموزشگاه"])) sourceKind = "training";
+  else if (has(profile) && has(roles)) sourceKind = "person_profile";
+  else if (has(companyProof) && has(["تماس با ما", "درباره شرکت", "محصولات", "خدمات", "شماره ثبت", "آدرس دفتر"])) sourceKind = "company_page";
+  else if (has(["فهرست شرکت ها", "لیست شرکت ها", "دایرکتوری", "بانک اطلاعات", "directory", "list of companies"])) sourceKind = "directory";
+  else if (has(["خبر", "گزارش", "اعلام کرد", "به گزارش", "خبرگزاری", "report", "news"]) && platform === "web") sourceKind = "news";
+  else if (platform !== "web") sourceKind = "social_page";
+
+  if (intent === "none") return { score: 60, reason: "نوع نتیجه در عبارت جست‌وجو مشخص نشده", source_kind: sourceKind, evidence_level: "weak", signals, mismatches };
+
+  let score = 35;
+  let reason = "شواهد نوع موجودیت";
+  const p = has(profile), r = has(roles), work = has(workProof), address = has(addressProof);
+  const isHiring = sourceKind === "job_ad";
+  const isTraining = sourceKind === "training";
+  const isEvent = sourceKind === "event";
+
   switch (intent) {
     case "person": {
-      const pTitle = titleCount(profile), pBody = bodyCount(profile);
-      const rTitle = titleCount(roles), rBody = bodyCount(roles);
-      const wBody = bodyCount(workProof);
-      const distract = titleCount([...hiring, ...training, ...event]) * 2 + bodyCount([...hiring, ...training, ...event]);
-      score = 18 + (pTitle ? 28 : pBody ? 16 : 0) + (rTitle ? 25 : rBody ? 14 : 0) + Math.min(18, wBody * 6) - Math.min(70, distract * 13);
-      if (platform !== "web" && pTitle && rTitle) score += 5;
-      reason = "هویت فردی، عنوان تخصصی و شواهد سابقه یا کار حرفه‌ای";
+      if (p) { score += 22; signals.push("نشانه پروفایل یا سوابق فردی"); }
+      if (r) { score += 18; signals.push("عنوان تخصصی یا شغلی"); }
+      if (work) { score += 15; signals.push("نمونه‌کار یا سابقه اجرای پروژه"); }
+      if (has(["نام و نام خانوادگی", "درباره من", "تجربه کاری", "رزومه"])) { score += 8; signals.push("نشانه معرفی شخصی"); }
+      if (isHiring) { score -= 48; mismatches.push("آگهی استخدام به‌جای پروفایل متخصص"); }
+      if (isTraining) { score -= 35; mismatches.push("محتوای آموزشی به‌جای فرد متخصص"); }
+      if (isEvent) { score -= 25; mismatches.push("محتوای رویداد به‌جای فرد متخصص"); }
+      if (sourceKind === "directory" && !p) { score -= 12; mismatches.push("فهرست واسط بدون شواهد پروفایل فردی"); }
+      if (sourceKind === "news") { score -= 20; mismatches.push("خبر یا گزارش درباره متخصص، نه لزوماً پروفایل خود فرد"); }
+      if (!p && !work) score -= 12;
+      reason = "وجود شواهد هویت فردی، تخصص و سابقه واقعی";
       break;
     }
     case "job_holder": {
-      const p = titleCount([...profile, "پروفایل", "رزومه", "سوابق کاری"]) + bodyCount(profile);
-      const r = titleCount([...roles, "برنامه نویس", "تحلیلگر", "کارشناس", "مدیر", "طراح"]) + bodyCount([...roles, "برنامه نویس", "تحلیلگر", "کارشناس", "مدیر", "طراح"]);
-      const employed = count(["مشغول به کار", "شاغل در", "فعال در شرکت", "عضو تیم", "همکاری با", "کارشناس شرکت", "کار می کند در", "فعالیت حرفه ای در", "currently working", "works at", "employed by"]);
-      const distract = titleCount(hiring) * 2 + bodyCount(hiring);
-      score = 20 + Math.min(30, p * 10) + Math.min(30, r * 10) + Math.min(30, employed * 15) - Math.min(65, distract * 16);
-      reason = "شواهد فرد شاغل و رابطه کاری؛ نه صرفاً آگهی استخدام";
+      if (p) { score += 20; signals.push("پروفایل فردی"); }
+      if (r) { score += 15; signals.push("عنوان شغلی"); }
+      if (has(employedProof)) { score += 28; signals.push("رابطه کاری یا اشتغال صریح"); }
+      if (work) { score += 10; signals.push("سابقه یا نمونه‌کار"); }
+      if (isHiring) { score -= 50; mismatches.push("آگهی استخدام، نه فرد شاغل"); }
+      if (isTraining) { score -= 30; mismatches.push("محتوای آموزشی"); }
+      reason = "رابطه فرد با شغل یا کارفرما، نه صرفاً عنوان شغلی";
       break;
     }
     case "job_listing": {
-      const hTitle = titleCount(hiring), hBody = bodyCount(hiring);
-      const employer = count(["استخدام می کند", "جذب نیرو", "ارسال رزومه", "فرصت همکاری", "شرایط احراز", "job description", "apply now", "we are hiring"]);
-      const profileOnly = titleCount(profile);
-      score = 15 + Math.min(45, hTitle * 22 + hBody * 8) + Math.min(25, employer * 10) - Math.min(35, profileOnly * 12);
-      reason = "نشانه‌های واقعی جذب نیرو و آگهی شغلی";
+      if (isHiring) { score += 38; signals.push("نشانه آگهی جذب نیرو"); }
+      if (has(["ارسال رزومه", "apply now", "شرایط احراز", "حقوق و مزایا", "شرح وظایف"])) { score += 20; signals.push("شرایط و مسیر درخواست شغل"); }
+      if (p && !isHiring) { score -= 20; mismatches.push("پروفایل شخصی به‌جای آگهی استخدام"); }
+      if (isTraining) { score -= 25; mismatches.push("دوره آموزشی به‌جای فرصت شغلی"); }
+      reason = "وجود آگهی واقعی و شرایط جذب نیرو";
       break;
     }
     case "company": {
-      const proof = titleCount(companyProof) * 2 + bodyCount(companyProof);
-      const distract = titleCount([...training, ...event, ...hiring]) * 2 + bodyCount([...training, ...event, ...hiring]);
-      score = 20 + Math.min(65, proof * 10) - Math.min(60, distract * 12);
-      reason = "نشانه‌های هویت و فعالیت یک کسب‌وکار؛ در برابر خبر، دوره و آگهی";
+      const identity = has(companyProof);
+      if (identity) { score += 20; signals.push("نشانه هویت کسب‌وکار"); }
+      if (has(["تماس با ما", "شماره ثبت", "درباره شرکت", "آدرس دفتر", "our team"])) { score += 14; signals.push("اطلاعات هویتی یا تماس شرکت"); }
+      if (work) { score += 22; signals.push("پروژه، محصول یا سابقه اجرایی"); }
+      if (has(serviceProof)) { score += 8; signals.push("خدمات یا محصولات ارائه‌شده"); }
+      if (isHiring) { score -= 35; mismatches.push("صفحه استخدام به‌جای معرفی شرکت"); }
+      if (isTraining) { score -= 42; mismatches.push("دوره آموزشی به‌جای شرکت فعال"); }
+      if (isEvent) { score -= 32; mismatches.push("رویداد یا نمایشگاه به‌جای شرکت"); }
+      if (sourceKind === "news" || sourceKind === "directory") { score -= 12; mismatches.push("منبع واسط؛ هویت یا فعالیت مستقیم شرکت ثابت نشده"); }
+      if (!identity || !work) score -= 10;
+      reason = "هویت کسب‌وکار همراه با شواهد محصول، خدمت یا اجرای واقعی";
       break;
     }
     case "organization": {
-      const proof = titleCount(organizationProof) * 2 + bodyCount(organizationProof);
-      const distract = titleCount([...training, ...event, ...hiring]) * 2 + bodyCount([...training, ...event, ...hiring]);
-      score = 20 + Math.min(65, proof * 10) - Math.min(55, distract * 11);
-      reason = "نشانه‌های هویت نهادی، اعضا و ساختار سازمانی";
+      if (has(organizationProof)) { score += 28; signals.push("نشانه هویت نهادی"); }
+      if (has(["اعضا", "هیئت مدیره", "دبیرخانه", "اساسنامه", "شماره ثبت"])) { score += 22; signals.push("ساختار یا اعضای سازمان"); }
+      if (work) { score += 12; signals.push("فعالیت یا برنامه اجرایی"); }
+      if (isHiring || isTraining || isEvent) { score -= 25; mismatches.push("محتوای آگهی، آموزش یا رویداد به‌جای هویت سازمان"); }
+      reason = "هویت نهادی و نشانه‌های ساختار سازمانی";
       break;
     }
     case "place": {
-      const proof = titleCount(addressProof) * 2 + bodyCount(addressProof);
-      score = 25 + Math.min(70, proof * 14);
-      reason = "شواهد نشانی، استقرار یا موقعیت مکانی";
+      if (address) { score += 35; signals.push("نشانه صریح نشانی یا استقرار"); }
+      if (has(["پلاک", "خیابان", "بلوار", "کد پستی", "طبقه", "واحد"])) { score += 18; signals.push("جزئیات نشانی"); }
+      reason = "نشانی قابل استناد، نه صرف اشاره به نام مکان";
       break;
     }
     case "service": {
-      const proof = titleCount(serviceProof) * 2 + bodyCount(serviceProof);
-      const distract = titleCount(event) + titleCount(training);
-      score = 20 + Math.min(70, proof * 9) - Math.min(40, distract * 12);
-      reason = "شواهد ارائه واقعی خدمت یا سرویس";
+      if (has(serviceProof)) { score += 30; signals.push("شرح خدمت قابل ارائه"); }
+      if (has(["تماس با ما", "ثبت سفارش", "درخواست مشاوره", "نمونه کار", "پشتیبانی"])) { score += 18; signals.push("مسیر دریافت خدمت یا نمونه‌کار"); }
+      if (isTraining || isEvent) { score -= 30; mismatches.push("آموزش یا رویداد به‌جای ارائه‌دهنده خدمت"); }
+      if (isHiring) { score -= 28; mismatches.push("آگهی استخدام به‌جای خدمت"); }
+      reason = "شواهد ارائه خدمت و امکان دریافت آن";
       break;
     }
     case "activity": {
-      const proof = titleCount(workProof) * 2 + bodyCount(workProof);
-      const distract = titleCount([...event, ...training]) * 2;
-      score = 20 + Math.min(70, proof * 10) - Math.min(45, distract * 12);
-      reason = "شواهد انجام فعالیت یا پروژه؛ نه صرفاً اشاره خبری یا آموزشی";
+      if (work) { score += 35; signals.push("شواهد اجرای پروژه یا فعالیت انجام‌شده"); }
+      if (has(["مشتریان", "قرارداد", "تحویل", "راه اندازی", "پیاده سازی", "نتایج پروژه"])) { score += 18; signals.push("خروجی یا اثر اجرایی"); }
+      if (isTraining || isEvent) { score -= 30; mismatches.push("محتوای آموزشی یا رویدادی بدون اثبات فعالیت"); }
+      if (sourceKind === "news") { score -= 10; mismatches.push("گزارش ثانویه؛ فعالیت مستقیم تأیید نشده"); }
+      reason = "شواهد انجام‌شدن فعالیت، نه صرفاً ذکر موضوع";
       break;
     }
     case "gym": {
-      const proof = titleCount(["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی"]) * 2 + bodyCount(["عضویت", "سانس تمرین", "مربی", "تجهیزات ورزشی", "باشگاه", "بدنسازی"]);
-      score = 20 + Math.min(75, proof * 12) - Math.min(35, titleCount([...training, ...event]) * 10);
-      reason = "نشانه‌های خود باشگاه و خدمات ورزشی";
+      if (has(["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی"])) { score += 30; signals.push("هویت باشگاه ورزشی"); }
+      if (has(["عضویت", "سانس تمرین", "مربی", "تجهیزات ورزشی", "برنامه تمرینی"])) { score += 20; signals.push("خدمات و امکانات باشگاه"); }
+      if (isTraining || isEvent) { score -= 15; mismatches.push("کلاس یا رویداد به‌جای باشگاه"); }
+      reason = "هویت باشگاه و شواهد خدمات ورزشی";
       break;
     }
     case "education": {
-      const proof = titleCount(["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "ثبت نام", "سرفصل"]) * 2 + bodyCount(["مدرس", "کلاس", "آموزشگاه", "دانشگاه", "سرفصل", "شهریه"]);
-      score = 20 + Math.min(75, proof * 11) - Math.min(30, titleCount(event) * 8);
-      reason = "نشانه‌های ارائه‌دهنده آموزش یا دوره آموزشی";
+      if (isTraining || has(["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی"])) { score += 35; signals.push("ارائه آموزش یا دوره"); }
+      if (has(["مدرس", "سرفصل", "شهریه", "ثبت نام", "کلاس"])) { score += 18; signals.push("اطلاعات اجرایی دوره"); }
+      reason = "هویت آموزشی و جزئیات دوره یا مرکز";
       break;
     }
     case "event": {
-      const proof = titleCount(event) * 2 + bodyCount([...event, "تاریخ برگزاری", "محل برگزاری", "ثبت نام"]);
-      score = 20 + Math.min(75, proof * 12);
-      reason = "نشانه‌های رویداد واقعی، زمان یا محل برگزاری";
+      if (isEvent) { score += 35; signals.push("نشانه رویداد"); }
+      if (has(["تاریخ برگزاری", "محل برگزاری", "ثبت نام", "سخنران", "برگزار می شود"])) { score += 25; signals.push("زمان، مکان یا برنامه رویداد"); }
+      reason = "شواهد برگزاری رویداد و جزئیات اجرایی";
       break;
     }
     case "social_page": {
-      const hasPlatformIdentity = platform !== "web";
       const pageSignals = count(["instagram.com", "t.me", "کانال", "پیج", "صفحه رسمی", "دنبال کنید", "پست", "استوری"]);
-      score = hasPlatformIdentity ? 55 + Math.min(40, pageSignals * 8) : 30 + Math.min(35, pageSignals * 7);
-      reason = "نشانه‌های هویت صفحه یا کانال عمومی";
+      score += platform !== "web" ? 35 : 10;
+      score += Math.min(25, pageSignals * 5);
+      if (platform !== "web") signals.push("نشانی مستقیم صفحه عمومی اجتماعی");
+      reason = "هویت صفحه یا کانال عمومی";
       break;
     }
   }
+
+  // Repetition is not independent proof: scores are based on distinct signal groups.
   score = Math.max(0, Math.min(100, Math.round(score)));
-  return { score, reason: `${reason}: ${score}/100` };
+  const positive = signals.length;
+  const evidence_level: EvidenceAssessment["evidence_level"] = score >= 78 && positive >= 3 ? "strong" : score >= 58 && positive >= 2 ? "moderate" : score >= 38 && positive >= 1 ? "weak" : "insufficient";
+  return { score, reason: `${reason}: ${score}/100`, source_kind: sourceKind, evidence_level, signals, mismatches };
 }
 
 function containsTerm(text: string, term: string): boolean {
@@ -517,6 +596,8 @@ function scoreResult(
   if (titleMatches.length) reasons.push("وجود واژه‌های جست‌وجو در عنوان");
   if (exactPhraseMatch) reasons.push("تطبیق عبارت کامل");
   reasons.push(intent.reason);
+  if (intent.signals.length) reasons.push(`شواهد: ${intent.signals.slice(0, 4).join("، ")}`);
+  if (intent.mismatches.length) reasons.push(`عدم‌تطبیق: ${intent.mismatches.slice(0, 3).join("، ")}`);
 
   return {
     ...item,
@@ -529,6 +610,7 @@ function scoreResult(
     geo_score: geo.score,
     geo_city: geo.city,
     geo_reason: geo.reason,
+    evidence_assessment: { source_kind: intent.source_kind, evidence_level: intent.evidence_level, signals: intent.signals, mismatches: intent.mismatches, entity_score: intent.score },
     public_identity: extractPublicIdentity(String(item.url), platform),
   };
 }
@@ -774,10 +856,11 @@ Deno.serve(async (req: Request) => {
           geo_reason: item.geo_reason,
           matched_terms: item.matched_terms,
           relevance_reason: item.relevance_reason,
+          evidence_assessment: (item as any).evidence_assessment || null,
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical, entity-type and relationship-evidence ranking",
           public_index_only: true,
-          ranking_version: "nexus-relevance-v8-general-entity-relationship",
+          ranking_version: "nexus-relevance-v11-evidence-relationship",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -815,7 +898,7 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary keyword coverage, title coverage, exact phrase, requested entity-type and relationship signals (person, company, organization, job listing, job holder, place, service, activity, education, event, gym and social page) and generic location evidence including broad urban sectors. Weighting: with a location target, topic 40%, entity/relationship 25%, location 35%; without a location target, topic 55%, entity/relationship 25%, baseline 20%. It is not a truth/confidence score.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary topic matching, requested entity type, source-kind detection, distinct relationship/evidence signals and locality evidence. It downranks mismatched source types such as job ads, training pages, events and news when the query asks for a person or company. Evidence levels are machine-assessed ranking signals, not factual verification or identity confirmation.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
