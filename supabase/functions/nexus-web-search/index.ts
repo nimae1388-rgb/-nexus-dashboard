@@ -92,12 +92,12 @@ function detectGeoContext(query: string): GeoContext {
   const q = normalizeText(query);
   // Recognize explicit locality labels, including joined forms such as «شهرقدس».
   const patterns: Array<{ kind: string; regex: RegExp }> = [
-    { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
-    { kind: "شهر", regex: /شهر\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
-    { kind: "محله", regex: /محله\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
-    { kind: "منطقه", regex: /منطقه\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
-    { kind: "استان", regex: /استان\s*([\p{L}]+(?:\s+[\p{L}]+)?)/u },
-    { kind: "city", regex: /\b(?:city|county|district|neighborhood|province)\s+([a-z]+(?:\s+[a-z]+)?)/i },
+    { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+)/u },
+    { kind: "شهر", regex: /شهر\s*([\p{L}]+)/u },
+    { kind: "محله", regex: /محله\s*([\p{L}]+)/u },
+    { kind: "منطقه", regex: /منطقه\s*([\p{L}]+)/u },
+    { kind: "استان", regex: /استان\s*([\p{L}]+)/u },
+    { kind: "city", regex: /\b(?:city|county|district|neighborhood|province)\s+([a-z]+)/i },
   ];
   for (const entry of patterns) {
     const match = q.match(entry.regex);
@@ -119,8 +119,9 @@ function normalizedContains(haystack: string, needle: string): boolean {
 function explicitPlaceMentions(text: string): string[] {
   const normalized = normalizeText(text);
   const patterns = [
-    /(?:شهرستان|شهر|محله|منطقه|استان)\s*([\p{L}]+(?:\s+[\p{L}]+)?)/gu,
-    /\b(?:city|county|district|neighborhood|province)\s+([a-z]+(?:\s+[a-z]+)?)/giu,
+    /(?:شهرستان|شهر|محله|منطقه|استان)\s*([\p{L}]+)/gu,
+    /(?:مستقر\s+در|واقع\s+در|قرار\s+دارد\s+در|located\s+in|based\s+in|branch\s+in|office\s+in)\s+([\p{L}]+)/giu,
+    /\b(?:city|county|district|neighborhood|province)\s+([a-z]+)/giu,
   ];
   const found: string[] = [];
   for (const pattern of patterns) {
@@ -300,6 +301,66 @@ function titleSimilarity(a: string, b: string): number {
   return overlap / Math.max(left.size, right.size);
 }
 
+type QueryIntent = "company" | "person" | "organization" | "gym" | "education" | "event" | "social_page" | "none";
+
+function hasAnyTerm(text: string, terms: string[]): boolean {
+  return terms.some((term) => normalizedContains(text, term));
+}
+
+function detectQueryIntent(query: string): QueryIntent {
+  const q = normalizeText(query);
+  if (hasAnyTerm(q, ["شرکت", "شرکتها", "شرکتهای", "کسب و کار", "استارتاپ", "کارخانه", "تولیدکننده"])) return "company";
+  if (hasAnyTerm(q, ["متخصص", "متخصصان", "پژوهشگر", "پژوهشگران", "مهندس", "مهندسان", "افراد", "اشخاص", "مدیرعامل", "مدیران", "رزومه"])) return "person";
+  if (hasAnyTerm(q, ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی"])) return "gym";
+  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه"])) return "organization";
+  if (hasAnyTerm(q, ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "کلاس آموزشی"])) return "education";
+  if (hasAnyTerm(q, ["رویداد", "نمایشگاه", "همایش", "کنفرانس", "وبینار", "کارگاه"])) return "event";
+  if (hasAnyTerm(q, ["پیج", "صفحه", "کانال", "اکانت", "پروفایل"])) return "social_page";
+  return "none";
+}
+
+function assessIntent(intent: QueryIntent, title: string, content: string, platform: Platform): { score: number; reason: string } {
+  const text = normalizeText(`${title} ${content}`);
+  if (intent === "none") return { score: 60, reason: "نوع موجودیت مشخصی در عبارت جست‌وجو تعیین نشده" };
+
+  const signals: Record<Exclude<QueryIntent, "none">, string[]> = {
+    company: ["شرکت", "کسب و کار", "استارتاپ", "کارخانه", "محصول", "خدمات", "تولید", "توسعه", "تیم فنی", "درباره ما", "تماس با ما", "شماره ثبت", "مسئولیت محدود", "سهامی"],
+    person: ["رزومه", "متخصص", "مهندس", "پژوهشگر", "مدیرعامل", "سوابق کاری", "تجربه کاری", "استاد", "پروفایل شخصی", "linkedin"],
+    organization: ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "مرکز", "دبیرخانه"],
+    gym: ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "مربی", "عضویت", "سانس تمرین", "تجهیزات ورزشی"],
+    education: ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "ثبت نام", "سرفصل", "مدرس", "کلاس"],
+    event: ["رویداد", "نمایشگاه", "همایش", "کنفرانس", "وبینار", "کارگاه", "ثبت نام رویداد", "سخنران"],
+    social_page: ["instagram.com", "t.me", "کانال", "پیج", "صفحه رسمی", "دنبال کنید", "پست", "استوری"],
+  };
+  const matches = signals[intent].filter((term) => normalizedContains(text, term)).length;
+  const explicit = signals[intent].slice(0, 7).some((term) => normalizedContains(title, term));
+  const distractors: Record<string, string[]> = {
+    company: ["خبر", "اخبار", "نمایشگاه", "همایش", "وبینار", "دوره آموزشی", "آموزشگاه", "استخدام", "آگهی استخدام"],
+    person: ["فهرست شرکت", "شرکت های برتر", "نمایشگاه", "رویداد"],
+    organization: ["خبر", "آگهی", "دوره آموزشی"],
+    gym: ["خبر", "مقاله", "دوره آموزشی", "آموزشگاه"],
+    education: ["خبر", "نمایشگاه", "استخدام"],
+    event: ["شرکت", "محصول", "خدمات"],
+    social_page: [],
+  };
+  const distractorMatches = distractors[intent].filter((term) => normalizedContains(title, term)).length;
+  let score = matches === 0 ? 25 : Math.min(95, 35 + matches * 12);
+  if (explicit) score = Math.max(score, 82);
+  if (distractorMatches && matches < 3) score = Math.max(5, score - distractorMatches * 24);
+  if (intent === "social_page") {
+    const hasIdentity = platform !== "web";
+    score = hasIdentity ? Math.max(score, 75) : Math.min(score, 65);
+  }
+  return {
+    score: Math.max(0, Math.min(100, score)),
+    reason: `تطبیق نوع نتیجه با هدف جست‌وجو: ${score}/100`,
+  };
+}
+
+function containsTerm(text: string, term: string): boolean {
+  return normalizedContains(text, term);
+}
+
 function scoreResult(
   query: string,
   queryTerms: string[],
@@ -315,31 +376,38 @@ function scoreResult(
   const normalizedTitle = normalizeText(title);
   const normalizedContent = normalizeText(content);
   const combined = `${normalizedTitle} ${normalizedContent}`;
-  const matchedTerms = queryTerms.filter((term) => combined.includes(term));
-  const titleMatches = queryTerms.filter((term) => normalizedTitle.includes(term));
+  // Token-boundary matching prevents short words from matching inside unrelated words.
+  const matchedTerms = queryTerms.filter((term) => containsTerm(combined, term));
+  const titleMatches = queryTerms.filter((term) => containsTerm(normalizedTitle, term));
   const termCoverage = queryTerms.length ? matchedTerms.length / queryTerms.length : 0;
   const titleCoverage = queryTerms.length ? titleMatches.length / queryTerms.length : 0;
   const tavilyScore = Math.max(0, Math.min(1, Number(item.score) || 0));
   const normalizedQuery = normalizeText(query);
-  const exactPhraseMatch = normalizedQuery.length >= 5 && combined.includes(normalizedQuery);
+  const exactPhraseMatch = normalizedQuery.length >= 5 && normalizedContains(combined, normalizedQuery);
 
   const baseScore = Math.min(
     1,
-    (tavilyScore * 0.45) +
-      (termCoverage * 0.35) +
-      (titleCoverage * 0.15) +
-      (exactPhraseMatch ? 0.05 : 0),
+    (tavilyScore * 0.30) +
+      (termCoverage * 0.30) +
+      (titleCoverage * 0.25) +
+      (exactPhraseMatch ? 0.15 : 0),
   );
   const geo = geoAssessment(query, title, content);
   const hasGeoTarget = Boolean(detectGeoContext(query).place);
-  const qualityScore = Math.round((baseScore * (hasGeoTarget ? 0.65 : 1)) +
-    (hasGeoTarget ? (geo.score / 100) * 0.35 : 0));
+  const intent = assessIntent(detectQueryIntent(query), title, content, platform);
+  // Relevance is a ranking estimate: topic, requested entity type and locality all matter.
+  const qualityScore = Math.round(100 * (
+    (baseScore * (hasGeoTarget ? 0.50 : 0.70)) +
+    (intent.score / 100) * 0.15 +
+    (hasGeoTarget ? (geo.score / 100) * 0.35 : 0.15)
+  ));
 
   const reasons: string[] = [];
   if (tavilyScore > 0) reasons.push("امتیاز ارتباط موتور جست‌وجو");
   if (matchedTerms.length) reasons.push(`تطبیق ${matchedTerms.length} واژه از ${queryTerms.length} واژه کلیدی`);
   if (titleMatches.length) reasons.push("وجود واژه‌های جست‌وجو در عنوان");
   if (exactPhraseMatch) reasons.push("تطبیق عبارت کامل");
+  reasons.push(intent.reason);
 
   return {
     ...item,
@@ -600,7 +668,7 @@ Deno.serve(async (req: Request) => {
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical relevance and generic location-evidence ranking",
           public_index_only: true,
-          ranking_version: "nexus-relevance-v5-generic-geo",
+          ranking_version: "nexus-relevance-v6-intent-token-geo",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -638,7 +706,7 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily score, keyword coverage, title matches, exact phrase and generic location evidence when a locality can be extracted from the query. It is not a truth/confidence score.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary keyword coverage, title coverage, exact phrase, requested entity-type signals and generic location evidence when a locality can be extracted. It is not a truth/confidence score.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
