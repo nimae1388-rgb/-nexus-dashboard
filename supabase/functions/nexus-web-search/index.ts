@@ -55,10 +55,8 @@ function response(data: unknown, status = 200) {
 // it does not change search requests, matching thresholds, ranking weights or stored data.
 const NORMALIZED_TEXT_CACHE = new Map<string, string>();
 const TERMS_CACHE = new Map<string, string[]>();
-const TITLE_SIMILARITY_CACHE = new Map<string, number>();
 const ENTITY_EVIDENCE_CACHE = new Map<string, EvidenceAssessment>();
 const TEXT_CACHE_LIMIT = 4096;
-const SIMILARITY_CACHE_LIMIT = 8192;
 const EVIDENCE_CACHE_LIMIT = 1024;
 
 function rememberCache<K, V>(cache: Map<K, V>, key: K, value: V, limit = TEXT_CACHE_LIMIT): V {
@@ -343,18 +341,8 @@ function buildQueryPlan(query: string, platform: Platform, page: number): string
   return Array.from(new Set(candidates.map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean))).slice(0, 5);
 }
 
-function titleSimilarity(a: string, b: string): number {
-  // Similarity is symmetric; canonicalize the cache key without altering the formula.
-  const key = a <= b ? `${a}\u0000${b}` : `${b}\u0000${a}`;
-  const cached = TITLE_SIMILARITY_CACHE.get(key);
-  if (cached !== undefined) return cached;
-  const left = new Set(getTerms(a));
-  const right = new Set(getTerms(b));
-  if (!left.size || !right.size) return rememberCache(TITLE_SIMILARITY_CACHE, key, 0, SIMILARITY_CACHE_LIMIT);
-  let overlap = 0;
-  for (const term of left) if (right.has(term)) overlap++;
-  return rememberCache(TITLE_SIMILARITY_CACHE, key, overlap / Math.max(left.size, right.size), SIMILARITY_CACHE_LIMIT);
-}
+// Result deduplication is URL-based only. Similar titles are not sufficient evidence
+// that two pages represent the same business, person, organization or source.
 
 type QueryIntent =
   | "company" | "person" | "job_listing" | "job_holder" | "organization"
@@ -758,15 +746,12 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Deduplicate by normalized URL, then by near-identical titles.
+      // Suppress repeated URLs only. Different URLs with similar titles can be
+      // separate branches, salons, companies, profiles or independent listings.
       const unique = new Map<string, RankedResult>();
-      const titleWinners: RankedResult[] = [];
       for (const ranked of allResults.sort((a, b) => b.quality_score - a.quality_score)) {
         if (unique.has(ranked.normalized_url)) continue;
-        const title = String(ranked.title || "");
-        if (title && titleWinners.some(old => titleSimilarity(title, String(old.title || "")) >= 0.92)) continue;
         unique.set(ranked.normalized_url, ranked);
-        if (title) titleWinners.push(ranked);
       }
       return {
         target,
@@ -799,20 +784,15 @@ Deno.serve(async (req: Request) => {
       if (previousError) throw previousError;
 
       const existingUrls = new Set<string>();
-      const previousTitles: string[] = [];
       for (const row of previousRows || []) {
         const normalized = row.source_url ? normalizeUrl(String(row.source_url)) : null;
         if (normalized) existingUrls.add(normalized);
-        const oldTitle = String(row.metadata?.title || "");
-        if (oldTitle) previousTitles.push(oldTitle);
       }
 
       for (const item of run.results) {
         foundCount++;
         sourceCounts[run.target.platform].found++;
-        const itemTitle = String(item.title || "");
-        const nearPrevious = itemTitle && previousTitles.some(old => titleSimilarity(itemTitle, old) >= 0.92);
-        if (existingUrls.has(item.normalized_url) || nearPrevious || batchGlobalUrls.has(item.normalized_url)) {
+        if (existingUrls.has(item.normalized_url) || batchGlobalUrls.has(item.normalized_url)) {
           duplicateCount++;
           sourceCounts[run.target.platform].duplicates++;
           continue;
@@ -827,7 +807,6 @@ Deno.serve(async (req: Request) => {
 
         candidates.push({ target: run.target, item, publishedAt });
         existingUrls.add(item.normalized_url);
-        if (itemTitle) previousTitles.push(itemTitle);
       }
     }
 
@@ -940,7 +919,7 @@ Deno.serve(async (req: Request) => {
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
-        note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
+        note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved normalized URLs only; similar titles on different URLs are retained as potentially distinct results. They may return fewer than 100 new results.",
       },
       summary,
       limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district, province and broad urban sectors such as west/east/north/south/central) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
