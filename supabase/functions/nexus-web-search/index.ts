@@ -4,6 +4,7 @@ type Platform = "web" | "telegram" | "instagram";
 type SearchTarget = {
   platform: Platform;
   prefix: string;
+  includeDomains?: string[];
   label: string;
 };
 type TavilyResult = {
@@ -75,7 +76,9 @@ function normalizeText(value: string): string {
     .replace(/[ك]/g, "ک")
     .replace(/[ۀة]/g, "ه")
     .replace(/[إأٱ]/g, "ا")
+    .replace(/[ـًٌٍَُِّْٰ]/g, "")
     .replace(/[۰-۹]/g, (digit) => "۰۱۲۳۴۵۶۷۸۹".indexOf(digit).toString())
+    .replace(/[٠-٩]/g, (digit) => "٠١٢٣٤٥٦٧٨٩".indexOf(digit).toString())
     .replace(/https?:\/\/\S+/g, " ")
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
@@ -86,8 +89,9 @@ function normalizeText(value: string): string {
 const STOP_WORDS = new Set([
   "از", "به", "با", "در", "برای", "روی", "تا", "که", "این", "آن", "یک", "و", "یا", "را", "های", "ها",
   "the", "and", "for", "with", "from", "into", "about", "this", "that", "are", "was", "were", "what", "where",
-  "گزارش", "گزارشهای", "گزارشهای", "پیدا", "کن", "کنید", "بررسی", "بررسیکن", "بررسیکنید", "جستجو", "جستوجو",
-  "محتوای", "عمومی", "منابع", "منبع", "صفحات", "صفحه", "بازه", "روز", "اخیر", "مرتبط", "درباره", "مورد", "موارد", "اطلاعات", "جمعآوری", "ثبت", "کنه",
+  "گزارش", "گزارشهای", "پیدا", "کن", "کنید", "کنه", "بررسی", "بررسیکن", "بررسیکنید", "جستجو", "جستوجو",
+  "لطفا", "لطفاً", "برام", "برایم", "بده", "بدید", "بیار", "بیارید", "شناسایی", "استخراج", "جمعآوری", "جمع", "آوری", "معرفی", "فهرست", "فهرستی",
+  "محتوای", "عمومی", "منابع", "منبع", "صفحات", "صفحه", "بازه", "روز", "اخیر", "مرتبط", "درباره", "مورد", "موارد", "اطلاعات", "ثبت",
 ]);
 
 function getTerms(value: string): string[] {
@@ -322,9 +326,18 @@ function pageQuery(query: string, platform: Platform, page: number): string {
   return `${query} ${terms[(page - 2) % terms.length]}`;
 }
 
+function cleanSearchPhrase(query: string): string {
+  const cleaned = normalizeText(query)
+    .replace(/(?:^|\s)(?:لطفا\s+)?(?:(?:برایم|برام)\s+)?(?:پیدا\s+کنید?|جستجو\s+کنید?|جستوجو\s+کنید?|بررسی\s+کنید?|شناسایی\s+کنید?|استخراج\s+کنید?|معرفی\s+کنید?|فهرست\s+کنید?)(?=\s|$)/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.split(" ").length >= 2 ? cleaned : query.trim();
+}
+
 function buildQueryPlan(query: string, platform: Platform, page: number): string[] {
-  const base = pageQuery(query, platform, page).trim();
-  const terms = getTerms(query);
+  const searchPhrase = cleanSearchPhrase(query);
+  const base = pageQuery(searchPhrase, platform, page).trim();
+  const terms = getTerms(searchPhrase);
   const compact = terms.slice(0, 12).join(" ");
   const midpoint = Math.max(2, Math.ceil(terms.length / 2));
   const firstHalf = terms.slice(0, midpoint).join(" ");
@@ -395,6 +408,19 @@ function classifySource(title: string, content: string, platform: Platform): Sou
   if (hasAnyTerm(t, ["همایش", "نمایشگاه", "وبینار", "کنفرانس", "رویداد", "exhibition", "conference"])) return "event";
   if (hasAnyTerm(t, ["اخبار", "خبر", "گزارش", "تحلیل", "news", "report"]) || hasAnyTerm(c, ["به گزارش", "خبرگزاری", "گفتگو با", "اعلام کرد"])) return "news";
   if (hasAnyTerm(all, ["لیست شرکت ها", "فهرست شرکت ها", "دایرکتوری", "بانک اطلاعات", "directory", "yellow pages"])) return "directory";
+  const formalCompanyEvidence = [
+    "شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص", "گروه صنعتی", "خط تولید",
+    "کارخانه", "تولید کننده", "تولیدی", "محصولات صنعتی", "کاتالوگ محصولات",
+    "business registration", "limited liability", "joint stock", "manufacturing", "factory", "industrial", "manufacturer",
+  ];
+  const companyOperations = [
+    "خدمات مهندسی", "پروژه صنعتی", "پروژه های صنعتی", "قرارداد سازمانی", "مشتریان سازمانی",
+    "تامین کننده", "توزیع کننده", "پیمانکار", "فروش عمده", "نصب و راه اندازی", "نگهداری صنعتی",
+    "شرکت خدماتی", "شرکت پیمانکاری", "شرکت بازرگانی", "شرکت فنی مهندسی",
+    "corporate services", "industrial project", "supplier", "distributor", "contractor", "wholesale",
+  ];
+  if (hasAnyTerm(all, formalCompanyEvidence) ||
+      (hasAnyTerm(t, ["شرکت", "company", "کارخانه", "گروه صنعتی"]) && hasAnyTerm(all, companyOperations))) return "company_profile";
   if (platform !== "web") return "social_profile";
   if (hasAnyTerm(t, ["درباره ما", "تماس با ما", "شرکت", "company", "our team"]) || hasAnyTerm(c, ["شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص"])) return "company_profile";
   if (hasAnyTerm(t, ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "organization", "association"])) return "organization_profile";
@@ -415,7 +441,13 @@ function assessEntityEvidence(intent: QueryIntent, title: string, content: strin
   const events = ["نمایشگاه", "همایش", "وبینار", "کنفرانس", "رویداد", "کارگاه", "exhibition", "conference", "webinar"];
   const profile = ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "پروفایل شخصی", "نمونه کار", "portfolio", "linkedin", "github", "researchgate", "orcid"];
   const roles = ["متخصص", "مهندس", "پژوهشگر", "محقق", "توسعه دهنده", "برنامه نویس", "کارشناس", "مدیر فنی", "استاد", "عضو هیئت علمی", "developer", "engineer", "researcher", "data scientist"];
-  const company = ["درباره شرکت", "تماس با ما", "شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص", "محصولات", "خط تولید", "کارخانه", "شرکت", "company", "about us", "our team", "our products"];
+  const company = [
+    "درباره شرکت", "تماس با ما", "شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص", "محصولات",
+    "خط تولید", "کارخانه", "شرکت", "گروه صنعتی", "تولیدی", "تولید کننده", "محصولات صنعتی",
+    "شرکت خدماتی", "شرکت پیمانکاری", "شرکت بازرگانی", "شرکت فنی مهندسی", "خدمات مهندسی",
+    "دفتر مرکزی", "شعبه", "نمایندگی", "تامین کننده", "توزیع کننده", "پیمانکار", "فروش عمده",
+    "قرارداد سازمانی", "مشتریان سازمانی", "company", "about us", "our team", "our products", "manufacturer", "manufacturing", "industrial", "factory",
+  ];
   const organization = ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "دبیرخانه", "اعضا", "هیئت مدیره", "organization", "association", "institute"];
   const address = ["آدرس", "نشانی", "مستقر در", "واقع در", "شعبه", "دفتر", "located in", "based in", "address", "branch", "office"];
   const work = ["پروژه اجرا", "پروژه های اجرا شده", "پروژه های انجام شده", "نمونه پروژه", "سوابق اجرایی", "فعالیت های انجام شده", "خدمات ارائه شده", "محصول تولیدی", "مشتریان", "قرارداد", "فعالیت می کند", "ارائه می دهد", "تجربه عملی", "implemented", "delivered", "portfolio", "case study"];
@@ -677,12 +709,12 @@ Deno.serve(async (req: Request) => {
     const scope = String(job.source_scope || "web").toLowerCase();
     const scopeConfig: Record<string, SearchTarget[]> = {
       web: [{ platform: "web", prefix: "", label: "وب" }],
-      telegram: [{ platform: "telegram", prefix: "site:t.me ", label: "تلگرام عمومی" }],
-      instagram: [{ platform: "instagram", prefix: "site:instagram.com ", label: "اینستاگرام عمومی" }],
+      telegram: [{ platform: "telegram", prefix: "", includeDomains: ["t.me"], label: "تلگرام عمومی" }],
+      instagram: [{ platform: "instagram", prefix: "", includeDomains: ["instagram.com"], label: "اینستاگرام عمومی" }],
       multi: [
         { platform: "web", prefix: "", label: "وب" },
-        { platform: "telegram", prefix: "site:t.me ", label: "تلگرام عمومی" },
-        { platform: "instagram", prefix: "site:instagram.com ", label: "اینستاگرام عمومی" },
+        { platform: "telegram", prefix: "", includeDomains: ["t.me"], label: "تلگرام عمومی" },
+        { platform: "instagram", prefix: "", includeDomains: ["instagram.com"], label: "اینستاگرام عمومی" },
       ],
     };
 
@@ -724,6 +756,7 @@ Deno.serve(async (req: Request) => {
             max_results: 20,
             include_answer: false,
             include_raw_content: false,
+            ...(target.includeDomains ? { include_domains: target.includeDomains, include_domains_mode: "restrict" } : {}),
           }),
         });
         if (!tavilyResponse.ok) {
@@ -877,8 +910,8 @@ Deno.serve(async (req: Request) => {
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS multidimensional topical, entity, relationship, source-type and geographic evidence ranking with bounded CPU memoization",
           public_index_only: true,
-          ranking_version: "nexus-v13-multidimensional-evidence-cpu-optimized",
-          duplicate_check: "normalized_url_and_near_identical_title_with_cross_platform_batch_url_dedup",
+          ranking_version: "nexus-v15-balanced-relevance-domain-scope",
+          duplicate_check: "normalized_url_only_with_cross_platform_batch_url_dedup",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
         created_by: null,
@@ -894,7 +927,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const requests = searchRuns.reduce((count, run) => count + run.queries_run, 0);
-    const summary = `نوبت ${page}: ${savedCount} نتیجه جدید از حداکثر ۱۰۰ مورد ذخیره شد؛ ${duplicateCount} مورد تکراری یا بسیار مشابه کنار گذاشته شد. ${requests} درخواست جست‌وجوی Basic اجرا شد. نتایج بر اساس ارتباط رتبه‌بندی شده‌اند و نیازمند بررسی انسانی هستند.`;
+    const summary = `نوبت ${page}: ${savedCount} نتیجه جدید از حداکثر ۱۰۰ مورد ذخیره شد؛ ${duplicateCount} لینک تکراری بر اساس URL کنار گذاشته شد. ${requests} درخواست جست‌وجوی Basic اجرا شد. نتایج بر اساس ارتباط رتبه‌بندی شده‌اند و نیازمند بررسی انسانی هستند.`;
 
     const { error: finishError } = await supabase
       .from("osint_jobs")
