@@ -23,13 +23,6 @@ type RankedResult = TavilyResult & {
   geo_score: number;
   geo_city: string | null;
   geo_reason: string;
-  entity_type?: string;
-  entity_evidence?: string[];
-  relationship_evidence?: string[];
-  source_kind?: string;
-  evidence_level?: string;
-  topic_score?: number;
-  entity_score?: number;
   public_identity: {
     platform: Platform;
     handle: string | null;
@@ -51,8 +44,23 @@ function response(data: unknown, status = 200) {
   });
 }
 
+// Per-invocation bounded memoization: repeated normalization is one of the
+// hottest CPU paths during ranking. The cache is local to this function worker
+// and never changes matching rules or persisted data.
+const NORMALIZED_TEXT_CACHE = new Map<string, string>();
+const TERMS_CACHE = new Map<string, string[]>();
+const TEXT_CACHE_LIMIT = 4096;
+
+function rememberCache<K, V>(cache: Map<K, V>, key: K, value: V): V {
+  if (cache.size >= TEXT_CACHE_LIMIT) cache.delete(cache.keys().next().value as K);
+  cache.set(key, value);
+  return value;
+}
+
 function normalizeText(value: string): string {
-  return value
+  const cached = NORMALIZED_TEXT_CACHE.get(value);
+  if (cached !== undefined) return cached;
+  const normalized = value
     .toLowerCase()
     .replace(/[ي]/g, "ی")
     .replace(/[ك]/g, "ک")
@@ -63,6 +71,7 @@ function normalizeText(value: string): string {
     .replace(/[^\p{L}\p{N}\s]/gu, " ")
     .replace(/\s+/g, " ")
     .trim();
+  return rememberCache(NORMALIZED_TEXT_CACHE, value, normalized);
 }
 
 const STOP_WORDS = new Set([
@@ -73,11 +82,14 @@ const STOP_WORDS = new Set([
 ]);
 
 function getTerms(value: string): string[] {
-  return Array.from(new Set(
+  const cached = TERMS_CACHE.get(value);
+  if (cached) return cached;
+  const terms = Array.from(new Set(
     normalizeText(value)
       .split(" ")
       .filter((term) => term.length >= 2 && !STOP_WORDS.has(term)),
   )).slice(0, 24);
+  return rememberCache(TERMS_CACHE, value, terms);
 }
 
 
@@ -333,262 +345,211 @@ function titleSimilarity(a: string, b: string): number {
 type QueryIntent =
   | "company" | "person" | "job_listing" | "job_holder" | "organization"
   | "place" | "service" | "activity" | "gym" | "education" | "event"
-  | "social_page" | "product" | "none";
-
-type SourceKind = "personal_profile" | "company_profile" | "organization_profile" | "social_profile" | "job_listing" | "education" | "event" | "news" | "directory" | "service_page" | "general_page";
-type EvidenceAssessment = {
-  score: number;
-  reason: string;
-  entityType: string;
-  entityEvidence: string[];
-  relationshipEvidence: string[];
-  sourceKind: SourceKind;
-  evidenceLevel: "strong" | "moderate" | "weak";
-};
+  | "social_page" | "none";
 
 function hasAnyTerm(text: string, terms: string[]): boolean {
   return terms.some((term) => normalizedContains(text, term));
 }
 
-// Query parsing gives explicit noun heads precedence over broad topic words.
-// This remains deterministic heuristic classification, not an AI identity claim.
+// Parse the requested subject before ranking results. Order matters: an explicit
+// vacancy query must not be mistaken for a search for people who hold that job.
 function detectQueryIntent(query: string): QueryIntent {
   const q = normalizeText(query);
   if (hasAnyTerm(q, ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "کاریابی", "ارسال رزومه", "job opening", "job vacancy", "hiring"])) return "job_listing";
-  if (hasAnyTerm(q, ["افراد شاغل", "کارکنان", "کارمندان", "پرسنل", "شاغلین", "شاغلان", "نیروی انسانی فعال", "کارکنان فعلی", "people working", "employees working", "شاغل در", "فعالان شاغل"])) return "job_holder";
-  if (hasAnyTerm(q, ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "gym", "fitness club"])) return "gym";
+  if (hasAnyTerm(q, ["افراد شاغل", "کارکنان", "کارمندان", "پرسنل", "شاغلین", "شاغلان", "نیروی انسانی فعال", "کارکنان فعلی", "people working", "employees working"])) return "job_holder";
+  if (hasAnyTerm(q, ["فعالیت", "حوزه فعالیت", "زمینه فعالیت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
   if (hasAnyTerm(q, ["شرکت", "شرکتها", "شرکتهای", "کسب و کار", "استارتاپ", "کارخانه", "تولیدکننده", "برند", "business", "company", "startup", "manufacturer"])) return "company";
-  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "اداره", "organization", "association", "institute"])) return "organization";
   if (hasAnyTerm(q, ["متخصص", "متخصصان", "پژوهشگر", "پژوهشگران", "مهندس", "مهندسان", "افراد", "اشخاص", "شخص", "مدیرعامل", "مدیران", "رزومه", "پروفایل فردی", "کارشناس", "کارشناسان", "person", "expert", "engineer", "researcher"])) return "person";
+  if (hasAnyTerm(q, ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "gym", "fitness club"])) return "gym";
+  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "مرکز", "اداره", "organization", "association", "institute"])) return "organization";
   if (hasAnyTerm(q, ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "کلاس آموزشی", "آموزش", "training", "course", "university", "school"])) return "education";
   if (hasAnyTerm(q, ["رویداد", "نمایشگاه", "همایش", "کنفرانس", "وبینار", "کارگاه", "سمینار", "event", "conference", "exhibition", "webinar"])) return "event";
   if (hasAnyTerm(q, ["پیج", "صفحه", "کانال", "اکانت", "پروفایل", "صفحه اینستاگرام", "کانال تلگرام", "instagram page", "telegram channel"])) return "social_page";
-  if (hasAnyTerm(q, ["خدمات", "سرویس", "ارائه دهنده", "ارائه خدمات", "پیمانکار", "service provider", "services"])) return "service";
-  if (hasAnyTerm(q, ["محصول", "محصولات", "کالا", "تولیدات", "product", "products", "goods"])) return "product";
+  if (hasAnyTerm(q, ["خدمات", "سرویس", "ارائه دهنده", "ارائه خدمات", "service provider", "services"])) return "service";
   if (hasAnyTerm(q, ["مکان", "موقعیت", "آدرس", "نشانی", "محدوده", "نقاط", "locations", "places", "address"])) return "place";
-  if (hasAnyTerm(q, ["فعالیت", "حوزه فعالیت", "زمینه فعالیت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
   return "none";
 }
 
-function classifySource(title: string, content: string, platform: Platform): SourceKind {
-  const t = normalizeText(title), c = normalizeText(content), all = `${t} ${c}`;
-  if (hasAnyTerm(t, ["استخدام", "فرصت شغلی", "job opening", "we are hiring"]) || hasAnyTerm(c, ["ارسال رزومه", "شرایط احراز", "حقوق و مزایا", "apply now"])) return "job_listing";
-  if (hasAnyTerm(t, ["دوره آموزشی", "آموزشگاه", "ثبت نام کلاس", "training course"]) || hasAnyTerm(c, ["شهریه", "سرفصل دوره", "ثبت نام دوره"])) return "education";
-  if (hasAnyTerm(t, ["همایش", "نمایشگاه", "وبینار", "کنفرانس", "رویداد", "exhibition", "conference"])) return "event";
-  if (hasAnyTerm(t, ["اخبار", "خبر", "گزارش", "تحلیل", "news", "report"]) || hasAnyTerm(c, ["به گزارش", "خبرگزاری", "گفتگو با", "اعلام کرد"])) return "news";
-  if (hasAnyTerm(all, ["لیست شرکت ها", "فهرست شرکت ها", "دایرکتوری", "بانک اطلاعات", "directory", "yellow pages"])) return "directory";
-  if (platform !== "web") return "social_profile";
-  if (hasAnyTerm(t, ["درباره ما", "تماس با ما", "شرکت", "company", "our team"]) || hasAnyTerm(c, ["شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص"])) return "company_profile";
-  if (hasAnyTerm(t, ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "organization", "association"])) return "organization_profile";
-  if (hasAnyTerm(all, ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "portfolio", "linkedin", "github", "researchgate", "orcid"])) return "personal_profile";
-  if (hasAnyTerm(all, ["خدمات", "مشاوره", "پشتیبانی", "طراحی", "تعمیر", "فروش", "service provider"])) return "service_page";
-  return "general_page";
-}
+function assessIntent(intent: QueryIntent, title: string, content: string, platform: Platform): { score: number; reason: string } {
+  const t = normalizeText(title);
+  const c = normalizeText(content);
+  const text = `${t} ${c}`;
+  if (intent === "none") return { score: 60, reason: "نوع نتیجه در عبارت جست‌وجو به‌طور مشخص تعیین نشده" };
 
-function assessEntityEvidence(intent: QueryIntent, title: string, content: string, platform: Platform): EvidenceAssessment {
-  const t = normalizeText(title), c = normalizeText(content), all = `${t} ${c}`;
-  const count = (terms: string[], source = all) => terms.filter(term => normalizedContains(source, term)).length;
-  const tc = (terms: string[]) => count(terms, t), bc = (terms: string[]) => count(terms, c);
-  const hiring = ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "ارسال رزومه", "حقوق و مزایا", "شرح وظایف", "job opening", "we are hiring"];
-  const training = ["دوره آموزشی", "ثبت نام دوره", "آموزشگاه", "کلاس آموزشی", "سرفصل دوره", "شهریه", "training course", "enroll now"];
-  const events = ["نمایشگاه", "همایش", "وبینار", "کنفرانس", "رویداد", "کارگاه", "exhibition", "conference", "webinar"];
-  const profile = ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "پروفایل شخصی", "نمونه کار", "portfolio", "linkedin", "github", "researchgate", "orcid"];
+  const count = (terms: string[], source = text) => terms.filter(term => normalizedContains(source, term)).length;
+  const titleCount = (terms: string[]) => count(terms, t);
+  const bodyCount = (terms: string[]) => count(terms, c);
+
+  const hiring = ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "ارسال رزومه", "حقوق و مزایا", "شرح وظایف", "کاریابی", "job opening", "we are hiring"];
+  const training = ["دوره آموزشی", "ثبت نام دوره", "آموزشگاه", "کلاس آموزشی", "سرفصل دوره", "شهریه", "ثبت نام", "training course", "enroll now"];
+  const event = ["نمایشگاه", "همایش", "وبینار", "کنفرانس", "رویداد", "کارگاه", "ثبت نام رویداد", "exhibition", "conference", "webinar"];
+  const profile = ["رزومه", "درباره من", "سوابق کاری", "تجربه کاری", "پروفایل شخصی", "نمونه کار", "نمونهکار", "portfolio", "linkedin", "github", "researchgate", "orcid"];
   const roles = ["متخصص", "مهندس", "پژوهشگر", "محقق", "توسعه دهنده", "برنامه نویس", "کارشناس", "مدیر فنی", "استاد", "عضو هیئت علمی", "developer", "engineer", "researcher", "data scientist"];
-  const company = ["درباره شرکت", "تماس با ما", "شماره ثبت", "شناسه ملی", "مسئولیت محدود", "سهامی خاص", "محصولات", "خط تولید", "کارخانه", "شرکت", "company", "about us", "our team", "our products"];
-  const organization = ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "دبیرخانه", "اعضا", "هیئت مدیره", "organization", "association", "institute"];
-  const address = ["آدرس", "نشانی", "مستقر در", "واقع در", "شعبه", "دفتر", "located in", "based in", "address", "branch", "office"];
-  const work = ["پروژه اجرا", "پروژه های اجرا شده", "پروژه های انجام شده", "نمونه پروژه", "سوابق اجرایی", "فعالیت های انجام شده", "خدمات ارائه شده", "محصول تولیدی", "مشتریان", "قرارداد", "فعالیت می کند", "ارائه می دهد", "تجربه عملی", "implemented", "delivered", "portfolio", "case study"];
-  const services = ["خدمات", "سرویس", "ارائه خدمات", "مشاوره", "پشتیبانی", "طراحی", "تولید", "تعمیر", "فروش", "service", "consulting", "support"];
-  const employment = ["مشغول به کار", "شاغل در", "فعال در شرکت", "عضو تیم", "همکاری با", "کارشناس شرکت", "کار می کند در", "فعالیت حرفه ای در", "currently working", "works at", "employed by", "مدیرعامل", "بنیانگذار", "هم بنیانگذار", "عضو هیئت مدیره"];
-  const relation = ["واقع در", "مستقر در", "دفتر در", "شعبه در", "ارائه می دهد", "ارائه کننده", "تامین کننده", "همکاری با", "متعلق به", "زیرمجموعه", "وابسته به", "مدیرعامل", "بنیانگذار", "هم بنیانگذار", "عضو تیم", "شاغل در", "works at", "based in", "located in", "provides", "supplier", "subsidiary", "member of", "founded by", "partnered with", "serves"];
-  const entityEvidence: string[] = [];
-  const relationshipEvidence: string[] = [];
-  const addEvidence = (target: string[], terms: string[]) => { for (const term of terms) if (normalizedContains(all, term) && !target.includes(term)) target.push(term); };
-  const sourceKind = classifySource(title, content, platform);
-  let score = 48;
-  let reason = "نوع موجودیت در عبارت جست‌وجو مشخص نیست";
-  let entityType = "نامشخص";
+  const companyProof = ["درباره شرکت", "تماس با ما", "شماره ثبت", "مسئولیت محدود", "سهامی", "محصولات", "خط تولید", "کارخانه", "شرکت", "company", "about us", "our team", "our products"];
+  const organizationProof = ["انجمن", "سازمان", "موسسه", "بنیاد", "اتحادیه", "دبیرخانه", "اعضا", "هیئت مدیره", "organization", "association", "institute"];
+  const addressProof = ["آدرس", "نشانی", "مستقر در", "واقع در", "شعبه", "دفتر", "located in", "based in", "address", "branch", "office"];
+  const workProof = ["پروژه اجرا", "پروژه های اجرا شده", "پروژه های انجام شده", "نمونه پروژه", "سوابق اجرایی", "فعالیت های انجام شده", "خدمات ارائه شده", "محصول تولیدی", "محصولات تولیدی", "مشتریان", "قرارداد", "فعالیت می کند", "ارائه می دهد", "تجربه عملی", "implemented", "delivered", "portfolio", "case study"];
+  const serviceProof = ["خدمات", "سرویس", "ارائه خدمات", "مشاوره", "پشتیبانی", "طراحی", "تولید", "تعمیر", "فروش", "service", "consulting", "support"];
 
+  let score = 45;
+  let reason = "";
   switch (intent) {
     case "person": {
-      entityType = "شخص";
-      addEvidence(entityEvidence, [...profile, ...roles]);
-      addEvidence(relationshipEvidence, [...employment, ...work]);
-      const p = tc(profile) * 2 + bc(profile), r = tc(roles) * 2 + bc(roles), w = bc(work);
-      const distract = tc([...hiring, ...training, ...events]) * 2 + bc([...hiring, ...training, ...events]);
-      score = 15 + Math.min(32, p * 8) + Math.min(32, r * 9) + Math.min(20, w * 5) - Math.min(65, distract * 12);
-      if (sourceKind === "personal_profile") score += 12;
-      if (sourceKind === "news" || sourceKind === "directory") score -= 12;
+      const pTitle = titleCount(profile), pBody = bodyCount(profile);
+      const rTitle = titleCount(roles), rBody = bodyCount(roles);
+      const wBody = bodyCount(workProof);
+      const distract = titleCount([...hiring, ...training, ...event]) * 2 + bodyCount([...hiring, ...training, ...event]);
+      score = 18 + (pTitle ? 28 : pBody ? 16 : 0) + (rTitle ? 25 : rBody ? 14 : 0) + Math.min(18, wBody * 6) - Math.min(70, distract * 13);
+      if (platform !== "web" && pTitle && rTitle) score += 5;
       reason = "هویت فردی، عنوان تخصصی و شواهد سابقه یا کار حرفه‌ای";
       break;
     }
     case "job_holder": {
-      entityType = "فرد شاغل";
-      addEvidence(entityEvidence, [...profile, ...roles]); addEvidence(relationshipEvidence, employment);
-      const p = tc(profile) * 2 + bc(profile), r = tc(roles) * 2 + bc(roles), e = count(employment);
-      const distract = tc(hiring) * 2 + bc(hiring);
-      score = 12 + Math.min(25, p * 6) + Math.min(28, r * 7) + Math.min(38, e * 13) - Math.min(65, distract * 15);
-      if (sourceKind === "personal_profile") score += 10;
-      reason = "شواهد هویت فرد، عنوان شغلی و رابطه کاری";
+      const p = titleCount([...profile, "پروفایل", "رزومه", "سوابق کاری"]) + bodyCount(profile);
+      const r = titleCount([...roles, "برنامه نویس", "تحلیلگر", "کارشناس", "مدیر", "طراح"]) + bodyCount([...roles, "برنامه نویس", "تحلیلگر", "کارشناس", "مدیر", "طراح"]);
+      const employed = count(["مشغول به کار", "شاغل در", "فعال در شرکت", "عضو تیم", "همکاری با", "کارشناس شرکت", "کار می کند در", "فعالیت حرفه ای در", "currently working", "works at", "employed by"]);
+      const distract = titleCount(hiring) * 2 + bodyCount(hiring);
+      score = 20 + Math.min(30, p * 10) + Math.min(30, r * 10) + Math.min(30, employed * 15) - Math.min(65, distract * 16);
+      reason = "شواهد فرد شاغل و رابطه کاری؛ نه صرفاً آگهی استخدام";
       break;
     }
     case "job_listing": {
-      entityType = "آگهی استخدام"; addEvidence(entityEvidence, hiring);
-      const h = tc(hiring) * 2 + bc(hiring); const employer = count(["شرایط احراز", "شرح وظایف", "ارسال رزومه", "apply now", "job description"]);
-      score = 12 + Math.min(55, h * 13) + Math.min(25, employer * 8);
-      reason = "نشانه‌های جذب نیرو، شرایط احراز و اقدام برای درخواست شغل"; break;
+      const hTitle = titleCount(hiring), hBody = bodyCount(hiring);
+      const employer = count(["استخدام می کند", "جذب نیرو", "ارسال رزومه", "فرصت همکاری", "شرایط احراز", "job description", "apply now", "we are hiring"]);
+      const profileOnly = titleCount(profile);
+      score = 15 + Math.min(45, hTitle * 22 + hBody * 8) + Math.min(25, employer * 10) - Math.min(35, profileOnly * 12);
+      reason = "نشانه‌های واقعی جذب نیرو و آگهی شغلی";
+      break;
     }
     case "company": {
-      entityType = "شرکت/کسب‌وکار"; addEvidence(entityEvidence, company); addEvidence(relationshipEvidence, [...address, ...work, ...services]);
-      const p = tc(company) * 2 + bc(company), ops = count([...work, ...services]), distract = (tc([...training, ...events, ...hiring]) * 2) + bc([...training, ...events, ...hiring]);
-      score = 12 + Math.min(48, p * 8) + Math.min(28, ops * 6) - Math.min(60, distract * 11);
-      if (sourceKind === "company_profile") score += 14;
-      if (sourceKind === "news" || sourceKind === "directory") score -= 10;
-      reason = "شواهد هویت کسب‌وکار و فعالیت یا خدمات واقعی"; break;
+      const proof = titleCount(companyProof) * 2 + bodyCount(companyProof);
+      const distract = titleCount([...training, ...event, ...hiring]) * 2 + bodyCount([...training, ...event, ...hiring]);
+      score = 20 + Math.min(65, proof * 10) - Math.min(60, distract * 12);
+      reason = "نشانه‌های هویت و فعالیت یک کسب‌وکار؛ در برابر خبر، دوره و آگهی";
+      break;
     }
     case "organization": {
-      entityType = "سازمان/نهاد"; addEvidence(entityEvidence, organization); addEvidence(relationshipEvidence, ["اعضا", "هیئت مدیره", "دبیرخانه", ...work]);
-      const p = tc(organization) * 2 + bc(organization), structure = count(["اعضا", "هیئت مدیره", "دبیرخانه", "اساسنامه", "شعبه"]), distract = tc([...training, ...events, ...hiring]) * 2 + bc([...training, ...events, ...hiring]);
-      score = 12 + Math.min(48, p * 8) + Math.min(25, structure * 7) - Math.min(55, distract * 10);
-      if (sourceKind === "organization_profile") score += 14;
-      reason = "شواهد هویت نهادی، اعضا و ساختار سازمانی"; break;
+      const proof = titleCount(organizationProof) * 2 + bodyCount(organizationProof);
+      const distract = titleCount([...training, ...event, ...hiring]) * 2 + bodyCount([...training, ...event, ...hiring]);
+      score = 20 + Math.min(65, proof * 10) - Math.min(55, distract * 11);
+      reason = "نشانه‌های هویت نهادی، اعضا و ساختار سازمانی";
+      break;
     }
     case "place": {
-      entityType = "مکان"; addEvidence(entityEvidence, address); addEvidence(relationshipEvidence, ["مستقر در", "واقع در", "شعبه", "دفتر", "located in", "based in"]);
-      score = 20 + Math.min(75, (tc(address) * 2 + bc(address)) * 10);
-      reason = "شواهد نشانی، استقرار یا موقعیت مکانی"; break;
+      const proof = titleCount(addressProof) * 2 + bodyCount(addressProof);
+      score = 25 + Math.min(70, proof * 14);
+      reason = "شواهد نشانی، استقرار یا موقعیت مکانی";
+      break;
     }
     case "service": {
-      entityType = "ارائه‌دهنده خدمت"; addEvidence(entityEvidence, services); addEvidence(relationshipEvidence, work);
-      const p = tc(services) * 2 + bc(services), workCount = count(work), distract = tc([...events, ...training]);
-      score = 15 + Math.min(55, p * 8) + Math.min(25, workCount * 6) - Math.min(40, distract * 12);
-      if (sourceKind === "service_page") score += 10;
-      reason = "شواهد ارائه خدمت و نمونه فعالیت یا پروژه"; break;
+      const proof = titleCount(serviceProof) * 2 + bodyCount(serviceProof);
+      const distract = titleCount(event) + titleCount(training);
+      score = 20 + Math.min(70, proof * 9) - Math.min(40, distract * 12);
+      reason = "شواهد ارائه واقعی خدمت یا سرویس";
+      break;
     }
     case "activity": {
-      entityType = "فعالیت/پروژه"; addEvidence(entityEvidence, work); addEvidence(relationshipEvidence, [...company, ...roles, ...services]);
-      const p = tc(work) * 2 + bc(work), distract = tc([...events, ...training]) * 2;
-      score = 15 + Math.min(70, p * 9) - Math.min(45, distract * 11);
-      reason = "شواهد انجام فعالیت یا پروژه، نه صرفاً اشاره خبری یا آموزشی"; break;
+      const proof = titleCount(workProof) * 2 + bodyCount(workProof);
+      const distract = titleCount([...event, ...training]) * 2;
+      score = 20 + Math.min(70, proof * 10) - Math.min(45, distract * 12);
+      reason = "شواهد انجام فعالیت یا پروژه؛ نه صرفاً اشاره خبری یا آموزشی";
+      break;
     }
     case "gym": {
-      entityType = "باشگاه ورزشی"; const gym = ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "مربی", "سانس تمرین", "عضویت"];
-      addEvidence(entityEvidence, gym); addEvidence(relationshipEvidence, ["ثبت نام", "عضویت", "سانس تمرین", "مربی", ...address]);
-      const p = tc(gym) * 2 + bc(gym), distract = tc([...training, ...events]);
-      score = 18 + Math.min(72, p * 10) - Math.min(35, distract * 10);
-      reason = "نشانه‌های خود باشگاه و خدمات ورزشی"; break;
+      const proof = titleCount(["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی"]) * 2 + bodyCount(["عضویت", "سانس تمرین", "مربی", "تجهیزات ورزشی", "باشگاه", "بدنسازی"]);
+      score = 20 + Math.min(75, proof * 12) - Math.min(35, titleCount([...training, ...event]) * 10);
+      reason = "نشانه‌های خود باشگاه و خدمات ورزشی";
+      break;
     }
     case "education": {
-      entityType = "مرکز/محتوای آموزشی"; const edu = ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "ثبت نام", "سرفصل", "مدرس", "شهریه"];
-      addEvidence(entityEvidence, edu); score = 18 + Math.min(78, (tc(edu) * 2 + bc(edu)) * 9);
-      reason = "نشانه‌های ارائه‌دهنده آموزش یا دوره آموزشی"; break;
+      const proof = titleCount(["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "ثبت نام", "سرفصل"]) * 2 + bodyCount(["مدرس", "کلاس", "آموزشگاه", "دانشگاه", "سرفصل", "شهریه"]);
+      score = 20 + Math.min(75, proof * 11) - Math.min(30, titleCount(event) * 8);
+      reason = "نشانه‌های ارائه‌دهنده آموزش یا دوره آموزشی";
+      break;
     }
     case "event": {
-      entityType = "رویداد"; addEvidence(entityEvidence, events); addEvidence(relationshipEvidence, ["تاریخ برگزاری", "محل برگزاری", "ثبت نام"]);
-      score = 18 + Math.min(80, (tc(events) * 2 + bc([...events, "تاریخ برگزاری", "محل برگزاری", "ثبت نام"])) * 10);
-      reason = "نشانه‌های رویداد، زمان یا محل برگزاری"; break;
+      const proof = titleCount(event) * 2 + bodyCount([...event, "تاریخ برگزاری", "محل برگزاری", "ثبت نام"]);
+      score = 20 + Math.min(75, proof * 12);
+      reason = "نشانه‌های رویداد واقعی، زمان یا محل برگزاری";
+      break;
     }
     case "social_page": {
-      entityType = "صفحه/کانال عمومی"; addEvidence(entityEvidence, ["instagram.com", "t.me", "کانال", "پیج", "صفحه رسمی", "دنبال کنید", "پست", "استوری"]);
-      score = platform !== "web" ? 70 : 42; score += Math.min(25, entityEvidence.length * 5);
-      reason = "نشانه‌های هویت صفحه یا کانال عمومی"; break;
-    }
-    case "product": {
-      entityType = "محصول"; const products = ["محصول", "تولیدات", "کالا", "مدل", "برند", "product", "products", "catalog", "specifications"];
-      addEvidence(entityEvidence, products); addEvidence(relationshipEvidence, ["تولید", "ساخت", "عرضه", "فروش", "توزیع", "manufactured", "produced", "sold by"]);
-      score = 15 + Math.min(65, (tc(products) * 2 + bc(products)) * 9) + Math.min(20, count(["تولید", "ساخت", "عرضه", "فروش", "توزیع"]) * 5);
-      reason = "شواهد هویت محصول و ارتباط آن با تولیدکننده یا عرضه‌کننده"; break;
-    }
-    case "none": {
-      entityType = "موضوع عمومی"; addEvidence(entityEvidence, [...profile, ...company, ...organization, ...roles, ...services, ...work]);
-      addEvidence(relationshipEvidence, [...relation, ...employment]);
-      score = 55; reason = "موضوع عمومی؛ نوع موجودیت از عبارت جست‌وجو قطعی نیست"; break;
+      const hasPlatformIdentity = platform !== "web";
+      const pageSignals = count(["instagram.com", "t.me", "کانال", "پیج", "صفحه رسمی", "دنبال کنید", "پست", "استوری"]);
+      score = hasPlatformIdentity ? 55 + Math.min(40, pageSignals * 8) : 30 + Math.min(35, pageSignals * 7);
+      reason = "نشانه‌های هویت صفحه یا کانال عمومی";
+      break;
     }
   }
-
-  const distractorCount = tc([...hiring, ...training, ...events]) + bc([...hiring, ...training, ...events]);
-  if (intent !== "job_listing" && intent !== "event" && intent !== "education" && distractorCount >= 3) score -= Math.min(25, distractorCount * 4);
   score = Math.max(0, Math.min(100, Math.round(score)));
-  const strong = entityEvidence.length >= 3 && (relationshipEvidence.length >= 2 || sourceKind === "personal_profile" || sourceKind === "company_profile" || sourceKind === "organization_profile");
-  const moderate = entityEvidence.length >= 2 || relationshipEvidence.length >= 2;
-  return {
-    score,
-    reason: `${reason}: ${score}/100`,
-    entityType,
-    entityEvidence: entityEvidence.slice(0, 8),
-    relationshipEvidence: relationshipEvidence.slice(0, 8),
-    sourceKind,
-    evidenceLevel: strong ? "strong" : moderate ? "moderate" : "weak",
-  };
+  return { score, reason: `${reason}: ${score}/100` };
 }
 
 function containsTerm(text: string, term: string): boolean {
   return normalizedContains(text, term);
 }
 
-function scoreResult(query: string, queryTerms: string[], item: TavilyResult, platform: Platform): RankedResult | null {
+function scoreResult(
+  query: string,
+  queryTerms: string[],
+  item: TavilyResult,
+  platform: Platform,
+): RankedResult | null {
   if (!item.url) return null;
   const normalizedUrl = normalizeUrl(String(item.url));
   if (!normalizedUrl) return null;
-  const title = String(item.title || ""), content = String(item.content || "");
-  const normalizedTitle = normalizeText(title), normalizedContent = normalizeText(content);
+
+  const title = String(item.title || "");
+  const content = String(item.content || "");
+  const normalizedTitle = normalizeText(title);
+  const normalizedContent = normalizeText(content);
   const combined = `${normalizedTitle} ${normalizedContent}`;
-  const matchedTerms = queryTerms.filter(term => containsTerm(combined, term));
-  const titleMatches = queryTerms.filter(term => containsTerm(normalizedTitle, term));
+  // Token-boundary matching prevents short words from matching inside unrelated words.
+  const matchedTerms = queryTerms.filter((term) => containsTerm(combined, term));
+  const titleMatches = queryTerms.filter((term) => containsTerm(normalizedTitle, term));
   const termCoverage = queryTerms.length ? matchedTerms.length / queryTerms.length : 0;
   const titleCoverage = queryTerms.length ? titleMatches.length / queryTerms.length : 0;
   const tavilyScore = Math.max(0, Math.min(1, Number(item.score) || 0));
   const normalizedQuery = normalizeText(query);
   const exactPhraseMatch = normalizedQuery.length >= 5 && normalizedContains(combined, normalizedQuery);
-  const baseScore = Math.min(1, tavilyScore * 0.25 + termCoverage * 0.35 + titleCoverage * 0.25 + (exactPhraseMatch ? 0.15 : 0));
+
+  const baseScore = Math.min(
+    1,
+    (tavilyScore * 0.30) +
+      (termCoverage * 0.30) +
+      (titleCoverage * 0.25) +
+      (exactPhraseMatch ? 0.15 : 0),
+  );
   const geo = geoAssessment(query, title, content);
   const hasGeoTarget = Boolean(detectGeoContext(query).place);
-  const intent = assessEntityEvidence(detectQueryIntent(query), title, content, platform);
-  const topicScore = baseScore * 100;
-  const geoScore = geo.score;
-  const entityScore = intent.score;
-  let quality = hasGeoTarget
-    ? topicScore * 0.38 + entityScore * 0.27 + geoScore * 0.35
-    : topicScore * 0.53 + entityScore * 0.32 + 15;
+  const intent = assessIntent(detectQueryIntent(query), title, content, platform);
+  // Relevance is a ranking estimate: topic, requested entity type and locality all matter.
+  const qualityScore = Math.round(100 * (
+    (baseScore * (hasGeoTarget ? 0.40 : 0.55)) +
+    (intent.score / 100) * 0.25 +
+    (hasGeoTarget ? (geo.score / 100) * 0.35 : 0.20)
+  ));
 
-  // Evidence caps prevent a strong keyword hit from masquerading as verified identity,
-  // employment, company activity or local presence.
-  if (intent.evidenceLevel === "weak") quality = Math.min(quality, 59);
-  if (intent.evidenceLevel !== "strong" && ["person", "job_holder", "company", "organization"].includes(detectQueryIntent(query))) quality = Math.min(quality, 74);
-  if (hasGeoTarget && geo.score < 30) quality = Math.min(quality, 54);
-  if (hasGeoTarget && geo.mismatch) quality = Math.min(quality, 24);
-  if (intent.sourceKind === "news" && !["event", "activity"].includes(detectQueryIntent(query))) quality = Math.min(quality, 58);
-  if (intent.sourceKind === "directory" && ["person", "job_holder", "company", "organization"].includes(detectQueryIntent(query))) quality = Math.min(quality, 62);
-  const qualityScore = Math.max(0, Math.min(100, Math.round(quality)));
   const reasons: string[] = [];
   if (tavilyScore > 0) reasons.push("امتیاز ارتباط موتور جست‌وجو");
   if (matchedTerms.length) reasons.push(`تطبیق ${matchedTerms.length} واژه از ${queryTerms.length} واژه کلیدی`);
   if (titleMatches.length) reasons.push("وجود واژه‌های جست‌وجو در عنوان");
   if (exactPhraseMatch) reasons.push("تطبیق عبارت کامل");
   reasons.push(intent.reason);
-  if (intent.entityEvidence.length) reasons.push(`شواهد موجودیت: ${intent.entityEvidence.slice(0, 4).join("، ")}`);
-  if (intent.relationshipEvidence.length) reasons.push(`شواهد ارتباط: ${intent.relationshipEvidence.slice(0, 4).join("، ")}`);
-  reasons.push(`نوع منبع: ${intent.sourceKind}`);
-  reasons.push(`سطح شواهد: ${intent.evidenceLevel}`);
+
   return {
     ...item,
     provider: "Tavily public index",
     normalized_url: normalizedUrl,
     quality_score: qualityScore,
     matched_terms: matchedTerms,
-    relevance_reason: [...reasons, ...(hasGeoTarget ? [geo.reason] : [])].join("؛ "),
+    relevance_reason: [...reasons, ...(hasGeoTarget ? [geo.reason] : [])].join("؛ ") ||
+      "ارتباط صرفاً بر اساس رتبه موتور جست‌وجو؛ نیازمند بررسی انسانی",
     geo_score: geo.score,
     geo_city: geo.city,
     geo_reason: geo.reason,
-    entity_type: intent.entityType,
-    entity_evidence: intent.entityEvidence,
-    relationship_evidence: intent.relationshipEvidence,
-    source_kind: intent.sourceKind,
-    evidence_level: intent.evidenceLevel,
-    topic_score: Math.round(topicScore),
-    entity_score: entityScore,
     public_identity: extractPublicIdentity(String(item.url), platform),
-  } as RankedResult;
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -830,19 +791,12 @@ Deno.serve(async (req: Request) => {
           geo_city: item.geo_city,
           geo_score: item.geo_score,
           geo_reason: item.geo_reason,
-          entity_type: item.entity_type,
-          entity_evidence: item.entity_evidence,
-          relationship_evidence: item.relationship_evidence,
-          source_kind: item.source_kind,
-          evidence_level: item.evidence_level,
-          topic_score: item.topic_score,
-          entity_score: item.entity_score,
           matched_terms: item.matched_terms,
           relevance_reason: item.relevance_reason,
           date_source: publishedAt ? "Tavily supplied date" : null,
-          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS multidimensional topical, entity, relationship, source-type and geographic evidence ranking",
+          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS topical, entity-type and relationship-evidence ranking",
           public_index_only: true,
-          ranking_version: "nexus-final-v12-multidimensional-evidence",
+          ranking_version: "nexus-relevance-v8-general-entity-relationship-cpu-optimized",
           duplicate_check: "normalized_url_and_near_identical_title",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -880,14 +834,14 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, topic and title coverage, requested entity type, entity evidence, relationship evidence, source classification and geographic evidence. Evidence caps reduce scores when identity, relationship or location is unsupported. Scores estimate relevance/evidence strength and are not proof of truth or verified identity.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, token-boundary keyword coverage, title coverage, exact phrase, requested entity-type and relationship signals (person, company, organization, job listing, job holder, place, service, activity, education, event, gym and social page) and generic location evidence including broad urban sectors. Weighting: with a location target, topic 40%, entity/relationship 25%, location 35%; without a location target, topic 55%, entity/relationship 25%, baseline 20%. It is not a truth/confidence score.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved URLs and near-identical titles; they may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district, province and broad urban sectors such as west/east/north/south/central) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
+      limitations: "Geographic matching does not rely on a fixed list of cities or hard-coded exclusions. It extracts locality labels (such as city, county, neighborhood, district, province and broad urban sectors such as west/east/north/south/central) from the search phrase. A place-name mention alone is weak evidence; explicit location cues receive higher weight. Conflicting explicit locality labels are demoted or excluded, while uncertain results are marked as unconfirmed rather than assumed local. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and evidence type, not factual accuracy or verified identity.",
       providers: ["Tavily"],
     });
   } catch (error) {
