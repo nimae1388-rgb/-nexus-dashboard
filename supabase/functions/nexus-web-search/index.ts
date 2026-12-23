@@ -166,20 +166,26 @@ function normalizedContains(haystack: string, needle: string): boolean {
 function explicitPlaceMentions(text: string): string[] {
   const normalized = normalizeText(text);
   const patterns = [
-    /(?:غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?([\p{L}]+)/gu,
     /(?:شهرستان|شهر|محله|منطقه|استان)\s*([\p{L}]+)/gu,
     /(?:مستقر\s+در|واقع\s+در|قرار\s+دارد\s+در|located\s+in|based\s+in|branch\s+in|office\s+in)\s+([\p{L}]+)/giu,
     /(?:آدرس|نشانی)\s*(?:دفتر|شرکت|شعبه)?\s*[:：-]?\s*([\p{L}]+)/gu,
     /\b(?:city|county|district|neighborhood|province)\s+([a-z]+)/giu,
   ];
   const found: string[] = [];
-  // Preserve the directional qualifier: «شرق تهران» must not be reduced to «تهران».
-  for (const match of normalized.matchAll(/((?:غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?[\p{L}]+)/gu)) {
-    const place = cleanPlace(match[1] || "");
+  const directionalRanges: Array<{ start: number; end: number }> = [];
+  // Keep the full regional phrase as one location. Do not also emit its
+  // component province/city as a conflicting location (e.g. "west province").
+  const directionalPattern = /((?:غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?[\p{L}]+|\b(?:west|east|north|south|central)\s+(?:province\s+)?[a-z]+)/giu;
+  for (const match of normalized.matchAll(directionalPattern)) {
+    const raw = match[1] || "";
+    const place = normalizeText(raw).replace(/\bprovince\b/g, "").replace(/\s+/g, " ").trim().replace(/^(غرب|شرق|شمال|جنوب|مرکز)\s+استان\s+/, "$1 ");
     if (place.length >= 2 && !STOP_WORDS.has(place)) found.push(place);
+    if (match.index !== undefined) directionalRanges.push({ start: match.index, end: match.index + raw.length });
   }
   for (const pattern of patterns) {
     for (const match of normalized.matchAll(pattern)) {
+      const start = match.index ?? -1;
+      if (directionalRanges.some(range => start >= range.start && start < range.end)) continue;
       const place = cleanPlace(match[1] || "");
       if (place.length >= 2 && !STOP_WORDS.has(place)) found.push(place);
     }
@@ -343,13 +349,15 @@ function buildQueryPlan(query: string, platform: Platform, page: number): string
   const firstHalf = terms.slice(0, midpoint).join(" ");
   const secondHalf = terms.slice(midpoint).join(" ");
   const geo = detectGeoContext(query);
-  const geoSuffix = geo.place ? ` "${geo.place}"` : "";
+  // Preserve the requested locality in every search variant without needlessly
+  // repeating it when it is already present in the user's original phrase.
+  const geoPhrase = geo.place && !normalizedContains(base, geo.place) ? ` "${geo.place}"` : "";
   const candidates = [
-    `${base}${geoSuffix}`,
-    `"${base}"${geoSuffix}`,
-    compact ? `${base} ${compact}${geoSuffix}` : `${base}${geoSuffix}`,
-    firstHalf ? `${firstHalf} ${base}${geoSuffix}` : `${base}${geoSuffix}`,
-    secondHalf ? `${base} ${secondHalf}${geoSuffix}` : `${base}${geoSuffix}`,
+    `${base}${geoPhrase}`,
+    `"${base}"${geoPhrase}`,
+    compact ? `${base} ${compact}${geoPhrase}` : `${base}${geoPhrase}`,
+    firstHalf ? `${firstHalf} ${base}${geoPhrase}` : `${base}${geoPhrase}`,
+    secondHalf ? `${base} ${secondHalf}${geoPhrase}` : `${base}${geoPhrase}`,
   ];
   return Array.from(new Set(candidates.map(x => x.replace(/\s+/g, " ").trim()).filter(Boolean))).slice(0, 5);
 }
@@ -584,6 +592,52 @@ function containsTerm(text: string, term: string): boolean {
   return normalizedContains(text, term);
 }
 
+// Query-focus matching: when a query asks for a particular business/activity subtype,
+// generic mentions of a company or service are not enough to earn a high rank.
+// This is a positive-evidence model, not a blacklist of unrelated professions.
+function assessRequestedBusinessFocus(query: string, title: string, content: string): {
+  applies: boolean;
+  scoreDelta: number;
+  reason: string | null;
+} {
+  const q = normalizeText(query);
+  const requestedProduction = hasAnyTerm(q, [
+    "تولیدی", "تولید کننده", "تولیدکننده", "تولیدکنندگان", "صنعتی", "کارخانه",
+    "واحد تولیدی", "شرکت تولیدی", "شرکت های تولیدی", "شرکتهای تولیدی",
+    "manufacturing", "manufacturer", "industrial manufacturer", "factory",
+  ]);
+  if (!requestedProduction) return { applies: false, scoreDelta: 0, reason: null };
+
+  const t = normalizeText(title);
+  const c = normalizeText(content);
+  const strongTerms = [
+    "خط تولید", "خطوط تولید", "کارخانه", "واحد تولیدی", "تولید کننده", "تولیدکننده",
+    "تولیدی", "فرآوری", "مونتاژ", "قطعه سازی", "ماشین سازی", "ریخته گری",
+    "تزریق پلاستیک", "ساخت تجهیزات", "تولید محصولات", "محصولات تولیدی",
+    "manufacturing", "manufacturer", "factory", "production line", "assembly",
+    "machinery manufacturing", "industrial equipment manufacturing",
+  ];
+  const supportingTerms = [
+    "محصولات صنعتی", "تجهیزات صنعتی", "قطعات صنعتی", "ماشین آلات", "تجهیزات تولید",
+    "ظرفیت تولید", "فرآیند تولید", "مواد اولیه", "سوله تولید", "کارگاه تولید",
+    "industrial products", "industrial equipment", "industrial components",
+    "production capacity", "raw materials",
+  ];
+  const countHits = (text: string, terms: string[]) => terms.filter(term => normalizedContains(text, term)).length;
+  const titleStrong = countHits(t, strongTerms);
+  const bodyStrong = countHits(c, strongTerms);
+  const supporting = countHits(`${t} ${c}`, supportingTerms);
+  const strong = titleStrong + bodyStrong;
+  if (strong >= 2 || (strong >= 1 && supporting >= 1)) {
+    const boost = Math.min(12, 5 + strong * 2 + Math.min(3, supporting));
+    return { applies: true, scoreDelta: boost, reason: `شواهد مثبت فعالیت تولیدی/صنعتی (${strong} نشانه اصلی و ${supporting} نشانه پشتیبان)` };
+  }
+  if (strong === 1 || supporting >= 2) {
+    return { applies: true, scoreDelta: -4, reason: `شواهد تولیدی/صنعتی محدود است (${strong} نشانه اصلی و ${supporting} نشانه پشتیبان)` };
+  }
+  return { applies: true, scoreDelta: -18, reason: "نوع فعالیت تولیدی/صنعتی در عنوان یا متن نتیجه پشتیبانی کافی ندارد" };
+}
+
 function scoreResult(
   query: string,
   queryTerms: string[],
@@ -609,12 +663,23 @@ function scoreResult(
   const geo = geoAssessment(query, title, content, geoContext);
   const hasGeoTarget = Boolean(geoContext.place);
   const intent = assessEntityEvidence(queryIntent, title, content, platform);
+  const businessFocus = queryIntent === "company"
+    ? assessRequestedBusinessFocus(query, title, content)
+    : { applies: false, scoreDelta: 0, reason: null as string | null };
   const topicScore = baseScore * 100;
   const geoScore = geo.score;
   const entityScore = intent.score;
   let quality = hasGeoTarget
     ? topicScore * 0.38 + entityScore * 0.27 + geoScore * 0.35
     : topicScore * 0.53 + entityScore * 0.32 + 15;
+
+  // Query-focus adjustments are applied before evidence caps so a keyword boost
+  // can never override weak identity or uncertain-location safeguards.
+  // Aggregator/recruitment pages can mention many unrelated employers; keep them
+  // discoverable, but rank them below direct evidence of the requested business.
+  if (queryIntent === "company" && intent.sourceKind === "job_listing") quality -= 8;
+  if (queryIntent === "company" && intent.sourceKind === "directory") quality -= 6;
+  if (businessFocus.applies) quality += businessFocus.scoreDelta;
 
   // Evidence caps prevent a strong keyword hit from masquerading as verified identity,
   // employment, company activity or local presence.
@@ -635,6 +700,7 @@ function scoreResult(
   if (intent.relationshipEvidence.length) reasons.push(`شواهد ارتباط: ${intent.relationshipEvidence.slice(0, 4).join("، ")}`);
   reasons.push(`نوع منبع: ${intent.sourceKind}`);
   reasons.push(`سطح شواهد: ${intent.evidenceLevel}`);
+  if (businessFocus.reason) reasons.push(businessFocus.reason);
   return {
     ...item,
     provider: "Tavily public index",
@@ -908,9 +974,9 @@ Deno.serve(async (req: Request) => {
           matched_terms: item.matched_terms,
           relevance_reason: item.relevance_reason,
           date_source: publishedAt ? "Tavily supplied date" : null,
-          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS multidimensional topical, entity, relationship, source-type and geographic evidence ranking with bounded CPU memoization",
+          collection_method: "Tavily basic public index; up to five targeted queries per platform + NEXUS multidimensional topical, entity, relationship, source-type and geographic evidence ranking with bounded CPU memoization and regional-phrase conflict protection",
           public_index_only: true,
-          ranking_version: "nexus-v15-balanced-relevance-domain-scope",
+          ranking_version: "nexus-v18-hybrid-safe-geo-focus-domain-scope",
           duplicate_check: "normalized_url_only_with_cross_platform_batch_url_dedup",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -948,7 +1014,7 @@ Deno.serve(async (req: Request) => {
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
       search_requests: requests,
-      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, topic and title coverage, requested entity type, entity evidence, relationship evidence, source classification and geographic evidence. Evidence caps reduce scores when identity, relationship or location is unsupported. Scores estimate relevance/evidence strength and are not proof of truth or verified identity.",
+      ranking: "NEXUS relevance score 0-100; combines Tavily ranking, topic and title coverage, requested entity type, entity evidence, relationship evidence, query-specific business/activity focus, source classification and geographic evidence. Evidence caps reduce scores when identity, relationship or location is unsupported. Scores estimate relevance/evidence strength and are not proof of truth or verified identity.",
       pagination: {
         method: "best_effort_query_variation_and_same_query_url_exclusion",
         guaranteed_offset: false,
