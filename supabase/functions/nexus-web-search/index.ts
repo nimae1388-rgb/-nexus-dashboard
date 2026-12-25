@@ -219,6 +219,21 @@ function extractLocationClaims(text: string): string[] {
       if (value.length >= 2 && !STOP_WORDS.has(value)) found.push(value);
     }
   }
+  // LinkedIn-style snippets often use `Headquarters: City, Country` rather
+  // than a sentence such as `headquartered in City`. Inspect every label and
+  // use the value after the LAST label (some snippets contain a category label
+  // followed by the actual headquarters field).
+  const hqLabels = Array.from(n.matchAll(/(?:headquarters|head office|registered office|location)\s+/giu));
+  const lastHq = hqLabels[hqLabels.length - 1];
+  if (lastHq && lastHq.index !== undefined) {
+    const tail = n.slice(lastHq.index + lastHq[0].length).trim();
+    const tokens = tail.split(/\s+/u).filter(Boolean);
+    const suffixes = new Set(["iran", "palestine", "israel", "iraq", "turkey", "germany", "united", "states", "kingdom", "linkedin", "industry", "headquarters", "employees", "employee", "area"]);
+    while (tokens.length && suffixes.has(tokens[tokens.length - 1])) tokens.pop();
+    if (tokens.length > 1 && tokens[0] === tokens[1]) tokens.splice(1, 1);
+    const value = cleanPlace(tokens.slice(0, 3).join(" "));
+    if (value.length >= 2 && !STOP_WORDS.has(value)) found.push(value);
+  }
   return Array.from(new Set(found));
 }
 
@@ -227,12 +242,17 @@ function hasDirectTargetLocation(text: string, aliases: string[]): boolean {
   const cuePatterns = [
     /(?:آدرس|نشانی)(?:\s+(?:دفتر مرکزی|دفتر|شرکت|فروشگاه|مجموعه|شعبه))?\s*[:：-]?/g,
     /(?:مستقر در|واقع در|قرار دارد در|دفتر مرکزی در|شعبه در|located in|based in|headquartered in|office in|branch in)/g,
+    /(?:headquarters|head office|registered office|location)\s+/g,
   ];
   for (const pattern of cuePatterns) {
-    for (const match of n.matchAll(pattern)) {
+    const matches = Array.from(n.matchAll(pattern));
+    // For repeated LinkedIn labels, inspect the final field, not a preceding
+    // descriptive phrase such as "Civil Engineering Headquarters".
+    const selected = /headquarters|head office|registered office|location/i.test(pattern.source) ? matches.slice(-1) : matches;
+    for (const match of selected) {
       const start = (match.index || 0) + match[0].length;
       const window = n.slice(start, start + 75);
-      if (aliases.some(alias => normalizedContains(window, alias))) return true;
+      if (aliases.some(alias => normalizedContains(window.split(/[,|;\n]/u)[0], alias))) return true;
     }
   }
   return false;
@@ -1011,6 +1031,8 @@ Deno.serve(async (req: Request) => {
     const searchRuns = await Promise.all(targets.map(async (target) => {
       const queryPlan = buildQueryPlan(query, target.platform, page, queryIntent, [...interpretation.searchTerms, interpretation.activityFocus, interpretation.relationshipFocus].filter(Boolean).join(" "));
       const allResults: RankedResult[] = [];
+      const queryResultCounts: number[] = [];
+      let rawHits = 0;
       for (const expandedQuery of queryPlan) {
         const scopedQuery = `${target.prefix}${expandedQuery}`.trim();
         const tavilyResponse = await fetch("https://api.tavily.com/search", {
@@ -1037,7 +1059,10 @@ Deno.serve(async (req: Request) => {
         }
         const data = await tavilyResponse.json();
         totalCreditsUsed += Number(data?.usage?.credits) || 1;
-        for (const rawItem of (Array.isArray(data.results) ? data.results : []) as TavilyResult[]) {
+        const rawResults = (Array.isArray(data.results) ? data.results : []) as TavilyResult[];
+        rawHits += rawResults.length;
+        queryResultCounts.push(rawResults.length);
+        for (const rawItem of rawResults) {
           const ranked = scoreResult(query, queryTerms, rawItem, target.platform, queryGeoContext, queryIntent, interpretation.presenceFormat);
           if (!ranked) continue;
           // Strongly reject a result whose title explicitly points to a different city.
@@ -1064,12 +1089,17 @@ Deno.serve(async (req: Request) => {
         expanded_query: queryPlan[0] || query,
         results: Array.from(unique.values()).sort((a, b) => b.quality_score - a.quality_score),
         candidates: unique.size,
+        raw_hits: rawHits,
+        query_result_counts: queryResultCounts,
         queries_run: queryPlan.length,
       };
     }));
 
     let foundCount = 0;
     let duplicateCount = 0;
+    let insertFailureCount = 0;
+    const rawHitCount = searchRuns.reduce((sum, run) => sum + run.raw_hits, 0);
+    const uniqueCandidateCount = searchRuns.reduce((sum, run) => sum + run.candidates, 0);
     const sourceCounts: Record<string, { found: number; saved: number; duplicates: number }> = {};
     const candidates: Array<{ target: SearchTarget; item: RankedResult; publishedAt: string | null }> = [];
     const batchGlobalUrls = new Set<string>();
@@ -1183,7 +1213,7 @@ Deno.serve(async (req: Request) => {
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; optional single Groq command interpretation with deterministic fallback; five diversified intent/platform/locality query variants per platform + existing NEXUS ranking",
           public_index_only: true,
-          ranking_version: "nexus-v22.2-groq-command-only-strict-locality-presence-aware-ranking",
+          ranking_version: "nexus-v22.3-groq-command-only-bilingual-headquarters-geo-precision",
           duplicate_check: "normalized_url_only_with_cross_platform_batch_url_dedup",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -1191,6 +1221,7 @@ Deno.serve(async (req: Request) => {
       });
 
       if (insertError) {
+        insertFailureCount++;
         console.error("Could not save result:", insertError.message);
         continue;
       }
@@ -1200,7 +1231,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const requests = searchRuns.reduce((count, run) => count + run.queries_run, 0);
-    const summary = `نوبت ${page}: ${savedCount} نتیجه جدید از حداکثر ۱۰۰ مورد ذخیره شد؛ ${duplicateCount} لینک تکراری بر اساس URL کنار گذاشته شد. ${requests} درخواست جست‌وجوی Basic اجرا شد. نتایج بر اساس ارتباط رتبه‌بندی شده‌اند و نیازمند بررسی انسانی هستند.`;
+    const summary = `نوبت ${page}: ${savedCount} نتیجه ذخیره شد؛ ${rawHitCount} نتیجه خام از Tavily دریافت شد، ${uniqueCandidateCount} نامزد یکتا پس از رتبه‌بندی/تجمیع باقی ماند، ${duplicateCount} تکراری کنار گذاشته شد و ${insertFailureCount} خطای ذخیره‌سازی رخ داد. ${requests} درخواست Basic اجرا شد (تعداد نتیجه هر درخواست: ${searchRuns.flatMap(run => run.query_result_counts).join("/")}). نتایج نیازمند بررسی انسانی هستند.`;
 
     const { error: finishError } = await supabase
       .from("osint_jobs")
@@ -1217,9 +1248,13 @@ Deno.serve(async (req: Request) => {
       max_results_per_request: 20,
       queries_per_platform: 5,
       found: foundCount,
+      raw_hits: rawHitCount,
+      unique_candidates: uniqueCandidateCount,
       saved: savedCount,
+      insert_failures: insertFailureCount,
       duplicates_skipped: duplicateCount,
       source_counts: sourceCounts,
+      query_result_counts: searchRuns.map(run => ({ platform: run.target.platform, counts: run.query_result_counts })),
       search_requests: requests,
       command_interpretation: { provider: commandParse.mode, entity_kind: interpretation.entityKind, intent: interpretation.intent, presence_format: interpretation.presenceFormat, search_terms: interpretation.searchTerms, fallback_reason: commandParse.reason || null },
       credits_used: totalCreditsUsed,
@@ -1230,7 +1265,7 @@ Deno.serve(async (req: Request) => {
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved normalized URLs only; similar titles on different URLs are retained as potentially distinct results. They may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Geographic matching extracts the requested locality and expands city/county wording as retrieval aliases (for example, city and county forms sharing the same locality name). It distinguishes explicit address/establishment claims from incidental mentions, hashtags, event venues and news references. A result without attributable locality evidence receives a low geographic score and is pushed down; a conflicting explicit address is strongly demoted. Alias expansion supports retrieval and does not assert administrative boundaries are identical. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). V22.2 optionally interprets each command once with Groq (Qwen 3.8 27B) for intent/entity/presence and retrieval synonyms; on missing key, timeout, quota, HTTP or parse failure it falls back to the original local parser. The AI does not search, inspect results, rank, change platform scope, locality extraction, pagination or persistence. V20 query planning then varies locality wording and intent/platform terms across those five requests, applies a soft Persian-language ranking boost to Persian queries without filtering other languages, and reports actual credits when Tavily returns usage metadata. Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
+      limitations: "Geographic matching extracts the requested locality and expands city/county wording as retrieval aliases (for example, city and county forms sharing the same locality name). It distinguishes explicit address/establishment claims from incidental mentions, hashtags, event venues and news references. A result without attributable locality evidence receives a low geographic score and is pushed down; a conflicting explicit address is strongly demoted. Alias expansion supports retrieval and does not assert administrative boundaries are identical. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). V22.3 adds English field-style headquarters extraction (including LinkedIn snippets) to the existing locality evidence checks. It optionally interprets each command once with Groq (Qwen 3.8 27B) for intent/entity/presence and retrieval synonyms; on missing key, timeout, quota, HTTP or parse failure it falls back to the original local parser. The AI does not search, inspect results, rank, change platform scope, locality extraction, pagination or persistence. V20 query planning then varies locality wording and intent/platform terms across those five requests, applies a soft Persian-language ranking boost to Persian queries without filtering other languages, and reports actual credits when Tavily returns usage metadata. Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
       providers: commandParse.mode === "groq" ? ["Groq (command interpretation only)", "Tavily"] : ["Tavily"],
     });
   } catch (error) {
