@@ -941,6 +941,15 @@ Deno.serve(async (req: Request) => {
     // evidence assessment, ranking, pagination and persistence remain deterministic.
     const commandParse = await interpretCommandWithGroq(query);
     const interpretation = commandParse.interpretation;
+    // Diagnostic only: records whether Groq parsed the command or local fallback ran.
+    // Deliberately excludes the user's query, search terms, API key and result data.
+    console.log("[NEXUS_GROQ_STATUS]", JSON.stringify({
+      provider: commandParse.mode,
+      intent: interpretation.intent,
+      entity_kind: interpretation.entityKind,
+      presence_format: interpretation.presenceFormat,
+      fallback_reason: commandParse.reason || null,
+    }));
     const queryTerms = getTerms(query);
     // Geographic extraction remains the existing deterministic parser.
     const queryGeoContext = detectGeoContext(query);
