@@ -108,15 +108,17 @@ function getTerms(value: string): string[] {
 
 // Generic geographic relevance checks. No fixed city blacklist/dictionary is used.
 // A place-name mention is not treated as proof that a page belongs to that place.
-type GeoContext = { place: string | null; aliases: string[]; kind: string | null };
+type GeoContext = { place: string | null; aliases: string[]; evidenceAliases: string[]; kind: string | null };
 
 function cleanPlace(value: string): string {
   const words = normalizeText(value)
     .replace(/^(?:شهرستان|شهر|محله|منطقه|استان)\s+/, "")
     .replace(/^(?:city|county|district|neighborhood|province)\s+/, "")
     .split(" ").filter(Boolean);
-  const categoryWords = new Set(["باشگاه", "پیج", "پیجها", "صفحه", "صفحات", "فروشگاه", "شرکت", "اداره", "دانشگاه", "سازمان", "مراکز", "خیابان", "خیابانی", "بلوار", "کوچه", "پلاک", "واحد", "طبقه", "جنب", "میدان", "های", "ها"]);
+  const categoryWords = new Set(["باشگاه", "پیج", "پیجها", "صفحه", "صفحات", "فروشگاه", "شرکت", "اداره", "دانشگاه", "سازمان", "مراکز", "خیابان", "خیابانی", "بلوار", "کوچه", "پلاک", "واحد", "طبقه", "جنب", "میدان", "های", "ها", "استان", "شهرستان", "شهر", "محله", "منطقه", "ایران"]);
   while (words.length > 1 && (STOP_WORDS.has(words[words.length - 1]) || categoryWords.has(words[words.length - 1]))) words.pop();
+  const addressStart = words.findIndex((word, index) => index > 0 && categoryWords.has(word));
+  if (addressStart > 0) words.splice(addressStart);
   return words.slice(0, 3).join(" ").trim();
 }
 
@@ -136,25 +138,48 @@ function makeGeoAliases(root: string, kind: string): string[] {
   return Array.from(aliases).filter(Boolean);
 }
 
+function makeGeoEvidenceAliases(root: string, kind: string): string[] {
+  const base = normalizeText(root).trim();
+  const aliases = new Set<string>();
+  if (!base) return [];
+  if (["شهرستان", "شهر", "city", "county"].includes(kind)) {
+    aliases.add(`شهر ${base}`);
+    aliases.add(`شهرستان ${base}`);
+    aliases.add(`شهر${base}`);
+    aliases.add(`شهرستان${base}`);
+    aliases.add(`در ${base}`);
+    aliases.add(`داخل ${base}`);
+    aliases.add(`محدوده ${base}`);
+    aliases.add(`شهر ${base}`.replace(/\s+/g, ""));
+  } else {
+    aliases.add(`${kind} ${base}`);
+    aliases.add(`${kind}${base}`);
+    aliases.add(`در ${base}`);
+    aliases.add(`داخل ${base}`);
+  }
+  // Deliberately exclude the bare locality token: it may be a business or venue name.
+  return Array.from(aliases).filter(Boolean);
+}
+
 function detectGeoContext(query: string): GeoContext {
   const q = normalizeText(query);
   const regionalMatch = q.match(/(?:^|\s)(غرب|شرق|شمال|جنوب|مرکز)\s+(?:استان\s+)?([\p{L}]+)/u);
   if (regionalMatch?.[1] && regionalMatch?.[2]) {
     const direction = regionalMatch[1], locality = regionalMatch[2];
     const place = `${direction} ${locality}`;
-    return { place, aliases: Array.from(new Set([place, `${direction} استان ${locality}`])), kind: "محدوده شهری" };
+    return { place, aliases: Array.from(new Set([place, `${direction} استان ${locality}`])), evidenceAliases: [place, `${direction} استان ${locality}`], kind: "محدوده شهری" };
   }
   const englishRegionalMatch = q.match(/\b(west|east|north|south|central)\s+([a-z]+)/i);
   if (englishRegionalMatch?.[1] && englishRegionalMatch?.[2]) {
     const place = `${englishRegionalMatch[1].toLowerCase()} ${englishRegionalMatch[2].toLowerCase()}`;
-    return { place, aliases: [place], kind: "urban sector" };
+    return { place, aliases: [place], evidenceAliases: [place], kind: "urban sector" };
   }
   const patterns: Array<{ kind: string; regex: RegExp }> = [
-    { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+)/u },
-    { kind: "شهر", regex: /شهر\s*([\p{L}]+)/u },
-    { kind: "محله", regex: /محله\s*([\p{L}]+)/u },
-    { kind: "منطقه", regex: /منطقه\s*([\p{L}]+)/u },
-    { kind: "استان", regex: /استان\s*([\p{L}]+)/u },
+    { kind: "شهرستان", regex: /شهرستان\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/u },
+    { kind: "شهر", regex: /شهر\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/u },
+    { kind: "محله", regex: /محله\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/u },
+    { kind: "منطقه", regex: /منطقه\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/u },
+    { kind: "استان", regex: /استان\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/u },
     { kind: "city", regex: /\b(?:city|county)\s+([a-z]+)/i },
     { kind: "district", regex: /\b(?:district|neighborhood|province)\s+([a-z]+)/i },
   ];
@@ -166,9 +191,9 @@ function detectGeoContext(query: string): GeoContext {
     const aliases = entry.kind === "شهر" || entry.kind === "شهرستان" || entry.kind === "city" || entry.kind === "county"
       ? makeGeoAliases(place, entry.kind)
       : Array.from(new Set([place, `${entry.kind} ${place}`, `${entry.kind}${place}`]));
-    return { place, aliases, kind: entry.kind };
+    return { place, aliases, evidenceAliases: makeGeoEvidenceAliases(place, entry.kind), kind: entry.kind };
   }
-  return { place: null, aliases: [], kind: null };
+  return { place: null, aliases: [], evidenceAliases: [], kind: null };
 }
 
 function normalizedContains(haystack: string, needle: string): boolean {
@@ -183,8 +208,9 @@ function extractLocationClaims(text: string): string[] {
   const n = normalizeText(text);
   const patterns = [
     /(?:آدرس|نشانی)\s*(?:دفتر مرکزی|دفتر|شرکت|فروشگاه|مجموعه|شعبه)?\s*(?:ما)?\s*[:：-]?\s*(?:استان\s+)?([\p{L}]+(?:\s+[\p{L}]+){0,2})/gu,
-    /(?:مستقر در|واقع در|قرار دارد در|فعالیت دارد در|دفتر مرکزی در|شعبه در|located in|based in|headquartered in|office in|branch in)\s+(?:استان\s+)?([\p{L}]+(?:\s+[\p{L}]+){0,2})/giu,
+    /(?:مستقر در|واقع در|قرار دارد در|فعالیت دارد در|دفتر مرکزی در|شعبه در|located in|based in|headquartered in|office in|branch in)\s+(?:(?:استان|شهرستان|شهر)\s+)?([\p{L}]+(?:\s+[\p{L}]+){0,2})/giu,
     /(?:نشانی پستی|آدرس پستی)\s*[:：-]?\s*([\p{L}]+(?:\s+[\p{L}]+){0,2})/gu,
+    /(?:استان|شهرستان|شهر)\s+([\p{L}]+(?:\s+[\p{L}]+){0,2})/gu,
   ];
   const found: string[] = [];
   for (const pattern of patterns) {
@@ -212,6 +238,16 @@ function hasDirectTargetLocation(text: string, aliases: string[]): boolean {
   return false;
 }
 
+function hasTargetLocalityEvidence(text: string, geo: GeoContext): boolean {
+  if (!geo.place) return false;
+  const normalized = normalizeText(text);
+  if (geo.evidenceAliases.some(alias => normalizedContains(normalized, alias))) return true;
+  // A bare place name is accepted only when immediately introduced by a geographic cue.
+  const escaped = geo.place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const contextual = new RegExp(`(?:در|داخل|محدوده|شهر|شهرستان|استان)\\s+${escaped}(?=\\s|$|[،,])`, "u");
+  return contextual.test(normalized);
+}
+
 function geoAssessment(query: string, title: string, content: string, geo = detectGeoContext(query)): {
   city: string | null;
   score: number;
@@ -219,10 +255,10 @@ function geoAssessment(query: string, title: string, content: string, geo = dete
   reason: string;
 } {
   if (!geo.place) return { city: null, score: 50, mismatch: false, reason: "محدوده مکانی مشخصی از عبارت جست‌وجو استخراج نشد" };
-  const titleMatch = geo.aliases.some(alias => normalizedContains(title, alias));
-  const contentMatch = geo.aliases.some(alias => normalizedContains(content, alias));
-  const titleDirect = hasDirectTargetLocation(title, geo.aliases);
-  const contentDirect = hasDirectTargetLocation(content, geo.aliases);
+  const titleMatch = hasTargetLocalityEvidence(title, geo);
+  const contentMatch = hasTargetLocalityEvidence(content, geo);
+  const titleDirect = hasDirectTargetLocation(title, geo.evidenceAliases);
+  const contentDirect = hasDirectTargetLocation(content, geo.evidenceAliases);
   const claims = extractLocationClaims(`${title} ${content}`);
   const conflicting = claims.filter(place => !geo.aliases.some(alias => normalizedContains(place, alias) || normalizedContains(alias, place)));
   if (titleDirect || contentDirect) {
@@ -339,7 +375,7 @@ function intentSearchTerms(intent: QueryIntent): string {
     person: "متخصص کارشناس مهندس پژوهشگر مدیر",
     job_listing: "آگهی استخدام جذب نیرو فرصت شغلی",
     job_holder: "پروفایل حرفه ای سوابق شغلی کارکنان",
-    organization: "سازمان انجمن موسسه نهاد تشکل",
+    organization: "سازمان انجمن موسسه نهاد تشکل جریان سیاسی اپوزیسیون گروه سیاسی جنبش سیاسی ائتلاف سیاسی",
     place: "موقعیت نشانی آدرس",
     service: "ارائه خدمات مرکز خدماتی",
     activity: "فعالیت مجموعه خدمات کسب و کار",
@@ -416,18 +452,16 @@ function hasAnyTerm(text: string, terms: string[]): boolean {
 // This remains deterministic heuristic classification, not an AI identity claim.
 function detectQueryIntent(query: string): QueryIntent {
   const q = normalizeText(query);
-  if (hasAnyTerm(q, ["پیج", "پیجها", "صفحه اینستاگرام", "صفحات اینستاگرام", "کانال تلگرام", "کانال", "اکانت", "پروفایل شبکه اجتماعی", "instagram page", "telegram channel", "social media page"])) return "social_page";
   if (hasAnyTerm(q, ["آگهی استخدام", "فرصت شغلی", "استخدام", "جذب نیرو", "نیروی مورد نیاز", "کاریابی", "ارسال رزومه", "job opening", "job vacancy", "hiring"])) return "job_listing";
   if (hasAnyTerm(q, ["افراد شاغل", "کارکنان", "کارمندان", "پرسنل", "شاغلین", "شاغلان", "نیروی انسانی فعال", "کارکنان فعلی", "people working", "employees working", "شاغل در", "فعالان شاغل"])) return "job_holder";
   if (hasAnyTerm(q, ["باشگاه", "بدنسازی", "فیتنس", "سالن ورزشی", "gym", "fitness club"])) return "gym";
   if (hasAnyTerm(q, ["شخص حقوقی", "اشخاص حقوقی", "موجودیت حقوقی", "legal entity", "legal person"])) return "legal_person";
-  if (hasAnyTerm(q, ["حزب سیاسی", "احزاب سیاسی", "جریان سیاسی", "تشکل سیاسی", "ائتلاف سیاسی", "political party", "political movement"])) return "political_party";
+  if (hasAnyTerm(q, ["حزب سیاسی", "احزاب سیاسی", "حزب", "احزاب", "political party"])) return "political_party";
   if (hasAnyTerm(q, ["شرکت", "شرکتها", "شرکتهای", "کسب و کار", "استارتاپ", "کارخانه", "تولیدکننده", "برند", "business", "company", "startup", "manufacturer"])) return "company";
-  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "اداره", "حزب", "احزاب", "جریان سیاسی", "تشکل سیاسی", "ائتلاف سیاسی", "سازمان سیاسی", "political party", "political movement", "organization", "association", "institute"])) return "organization";
+  if (hasAnyTerm(q, ["سازمان", "موسسه", "مؤسسه", "انجمن", "نهاد", "بنیاد", "اتحادیه", "اداره", "جریان سیاسی", "تشکل سیاسی", "ائتلاف سیاسی", "سازمان سیاسی", "اپوزیسیون", "گروه سیاسی", "جنبش سیاسی", "political movement", "opposition movement", "political organization", "organization", "association", "institute"])) return "organization";
   if (hasAnyTerm(q, ["شخص حقیقی", "اشخاص حقیقی", "افراد حقیقی", "متخصص", "متخصصان", "پژوهشگر", "پژوهشگران", "مهندس", "مهندسان", "افراد", "اشخاص", "شخص", "مدیرعامل", "مدیران", "رزومه", "پروفایل فردی", "کارشناس", "کارشناسان", "person", "expert", "engineer", "researcher"])) return "person";
   if (hasAnyTerm(q, ["آموزشگاه", "دانشگاه", "مدرسه", "دوره آموزشی", "کلاس آموزشی", "آموزش", "training", "course", "university", "school"])) return "education";
   if (hasAnyTerm(q, ["رویداد", "نمایشگاه", "همایش", "کنفرانس", "وبینار", "کارگاه", "سمینار", "event", "conference", "exhibition", "webinar"])) return "event";
-  if (hasAnyTerm(q, ["پیج", "صفحه", "کانال", "اکانت", "پروفایل", "صفحه اینستاگرام", "کانال تلگرام", "instagram page", "telegram channel"])) return "social_page";
   if (hasAnyTerm(q, [
     "خدمات", "سرویس", "ارائه دهنده", "ارائه خدمات", "پیمانکار", "service provider", "services",
     "ناخن کار", "ناخنکار", "ناخن کاران", "ناخنکاران", "کاشت ناخن", "طراحی ناخن", "nail artist", "nail technician", "nail tech",
@@ -436,6 +470,7 @@ function detectQueryIntent(query: string): QueryIntent {
   if (hasAnyTerm(q, ["محصول", "محصولات", "کالا", "تولیدات", "product", "products", "goods"])) return "product";
   if (hasAnyTerm(q, ["مکان", "موقعیت", "آدرس", "نشانی", "محدوده", "نقاط", "locations", "places", "address"])) return "place";
   if (hasAnyTerm(q, ["فعالیت", "حوزه فعالیت", "زمینه فعالیت", "پروژه های اجرا", "سوابق اجرایی", "عملکرد", "چه کار می کند", "what does", "activities", "operations"])) return "activity";
+  if (hasAnyTerm(q, ["پیج", "پیجها", "صفحه", "صفحات", "صفحات عمومی", "کانال", "اکانت", "پروفایل", "صفحه اینستاگرام", "کانال تلگرام", "instagram page", "telegram channel"])) return "social_page";
   return "none";
 }
 
@@ -517,7 +552,7 @@ async function interpretCommandWithGroq(query: string): Promise<{ interpretation
         max_tokens: 420,
         response_format: { type: "json_object" },
         messages: [
-          { role: "system", content: "You are a Persian search-command parser for a public-information search engine. Return ONLY one JSON object. Understand the user's intent, do not answer the search. Distinguish entity kind from digital presence format: a person/company/legal entity/organization/political party can have a website, Instagram page, or Telegram channel; a page is not itself the entity kind. Do not infer a private person's political beliefs or affiliations. Political parties and public political organizations may be classified only when explicitly requested as public entities. Distinguish natural persons from legal persons; companies from other organizations; political parties from general organizations. Preserve explicit location and activity meaning but do not invent facts. Search terms should be short Persian/English retrieval synonyms, maximum 8. Allowed intent values: company, person, job_listing, job_holder, organization, place, service, activity, gym, education, event, social_page, product, legal_person, political_party, none. entity_kind values: natural_person, legal_person, company, organization, political_party, public_social_page, place, service_provider, activity, event, product, job_listing, job_holder, education, gym, unknown. presence_format values: website, instagram, telegram, multiple, unspecified. JSON keys: intent, entity_kind, presence_format, search_terms, activity_focus, relationship_focus. If ambiguous use intent none and entity_kind unknown. Never change which platform the system searches." },
+          { role: "system", content: "You are a Persian search-command parser for a public-information search engine. Return ONLY one JSON object. Understand the user's intent, do not answer the search. Distinguish entity kind from digital presence format: a person/company/legal entity/organization/political party can have a website, Instagram page, or Telegram channel; a page is not itself the entity kind. Do not infer a private person's political beliefs or affiliations. Political parties and public political organizations may be classified only when explicitly requested as public entities. Distinguish natural persons from legal persons; companies from other organizations; formal political parties from broader political movements, opposition groups and coalitions (classify the latter as organizations, not automatically as parties). Preserve explicit location and activity meaning but do not invent facts. Search terms should be short Persian/English retrieval synonyms, maximum 8. Allowed intent values: company, person, job_listing, job_holder, organization, place, service, activity, gym, education, event, social_page, product, legal_person, political_party, none. entity_kind values: natural_person, legal_person, company, organization, political_party, public_social_page, place, service_provider, activity, event, product, job_listing, job_holder, education, gym, unknown. presence_format values: website, instagram, telegram, multiple, unspecified. JSON keys: intent, entity_kind, presence_format, search_terms, activity_focus, relationship_focus. If ambiguous use intent none and entity_kind unknown. Never change which platform the system searches." },
           { role: "user", content: query.slice(0, 1000) },
         ],
       }),
@@ -785,6 +820,7 @@ function scoreResult(
   platform: Platform,
   geoContext: GeoContext = detectGeoContext(query),
   queryIntent: QueryIntent = detectQueryIntent(query),
+  presenceFormat: CommandInterpretation["presenceFormat"] = "unspecified",
 ): RankedResult | null {
   if (!item.url) return null;
   const normalizedUrl = normalizeUrl(String(item.url));
@@ -826,6 +862,12 @@ function scoreResult(
   if (queryIntent === "company" && intent.sourceKind === "job_listing") quality -= 8;
   if (queryIntent === "company" && intent.sourceKind === "directory") quality -= 6;
   if (businessFocus.applies) quality += businessFocus.scoreDelta;
+
+  // A requested digital-presence format is a ranking preference, never a scope override.
+  // The user's selected source_scope remains authoritative.
+  if (presenceFormat === "instagram" && platform === "instagram") quality += 7;
+  if (presenceFormat === "telegram" && platform === "telegram") quality += 7;
+  if (presenceFormat === "website" && platform === "web") quality += 7;
 
   // Evidence caps prevent a strong keyword hit from masquerading as verified identity,
   // employment, company activity or local presence.
@@ -996,7 +1038,7 @@ Deno.serve(async (req: Request) => {
         const data = await tavilyResponse.json();
         totalCreditsUsed += Number(data?.usage?.credits) || 1;
         for (const rawItem of (Array.isArray(data.results) ? data.results : []) as TavilyResult[]) {
-          const ranked = scoreResult(query, queryTerms, rawItem, target.platform, queryGeoContext, queryIntent);
+          const ranked = scoreResult(query, queryTerms, rawItem, target.platform, queryGeoContext, queryIntent, interpretation.presenceFormat);
           if (!ranked) continue;
           // Strongly reject a result whose title explicitly points to a different city.
           if (ranked.geo_city && ranked.geo_score === 0) continue;
@@ -1141,7 +1183,7 @@ Deno.serve(async (req: Request) => {
           date_source: publishedAt ? "Tavily supplied date" : null,
           collection_method: "Tavily basic public index; optional single Groq command interpretation with deterministic fallback; five diversified intent/platform/locality query variants per platform + existing NEXUS ranking",
           public_index_only: true,
-          ranking_version: "nexus-v21-groq-command-only-fallback-v20-ranking",
+          ranking_version: "nexus-v22.2-groq-command-only-strict-locality-presence-aware-ranking",
           duplicate_check: "normalized_url_only_with_cross_platform_batch_url_dedup",
           pagination_method: "best_effort_query_variation_and_same_query_url_exclusion",
         },
@@ -1188,7 +1230,7 @@ Deno.serve(async (req: Request) => {
         note: "Tavily search does not provide guaranteed stable offset pagination. Later pages use alternate query wording and exclude previously saved normalized URLs only; similar titles on different URLs are retained as potentially distinct results. They may return fewer than 100 new results.",
       },
       summary,
-      limitations: "Geographic matching extracts the requested locality and expands city/county wording as retrieval aliases (for example, city and county forms sharing the same locality name). It distinguishes explicit address/establishment claims from incidental mentions, hashtags, event venues and news references. A result without attributable locality evidence receives a low geographic score and is pushed down; a conflicting explicit address is strongly demoted. Alias expansion supports retrieval and does not assert administrative boundaries are identical. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). V21 optionally interprets each command once with Groq (Qwen 3.8 27B) for intent/entity/presence and retrieval synonyms; on missing key, timeout, quota, HTTP or parse failure it falls back to the original local parser. The AI does not search, inspect results, rank, change platform scope, locality extraction, pagination or persistence. V20 query planning then varies locality wording and intent/platform terms across those five requests, applies a soft Persian-language ranking boost to Persian queries without filtering other languages, and reports actual credits when Tavily returns usage metadata. Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
+      limitations: "Geographic matching extracts the requested locality and expands city/county wording as retrieval aliases (for example, city and county forms sharing the same locality name). It distinguishes explicit address/establishment claims from incidental mentions, hashtags, event venues and news references. A result without attributable locality evidence receives a low geographic score and is pushed down; a conflicting explicit address is strongly demoted. Alias expansion supports retrieval and does not assert administrative boundaries are identical. Instagram and Telegram results are limited to publicly indexed pages. Private accounts, private groups and non-indexed content are not accessible. Public handles are extracted only when explicitly present in result URLs; internal numeric IDs are not inferred. Each selected platform is queried up to five times with Basic search (up to 100 raw hits per platform before deduplication). V22.2 optionally interprets each command once with Groq (Qwen 3.8 27B) for intent/entity/presence and retrieval synonyms; on missing key, timeout, quota, HTTP or parse failure it falls back to the original local parser. The AI does not search, inspect results, rank, change platform scope, locality extraction, pagination or persistence. V20 query planning then varies locality wording and intent/platform terms across those five requests, applies a soft Persian-language ranking boost to Persian queries without filtering other languages, and reports actual credits when Tavily returns usage metadata. Multi-source missions can use up to 15 Basic requests. Search ranking estimates relevance and visible evidence strength; it does not prove factual accuracy, legal identity, employment or ownership. All matches require human verification. The system uses deterministic heuristics over publicly indexed snippets and does not have unrestricted access to private or non-indexed content.",
       providers: commandParse.mode === "groq" ? ["Groq (command interpretation only)", "Tavily"] : ["Tavily"],
     });
   } catch (error) {
